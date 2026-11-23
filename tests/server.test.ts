@@ -48,7 +48,7 @@ function makeMockService(): OverleafService {
 }
 
 describe('MCP server', () => {
-  it('lists all 10 tools and delegates validated tool calls', async () => {
+  it('lists all 12 tools and delegates validated tool calls', async () => {
     const service = makeMockService();
     const server = createMcpServer(service, ['my-secret-pw']);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -60,6 +60,8 @@ describe('MCP server', () => {
     const listed = await client.listTools();
     expect(listed.tools.map((t) => t.name)).toEqual([
       'list_projects',
+      'create_project',
+      'import_project_zip',
       'list_files',
       'status_summary',
       'read_file',

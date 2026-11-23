@@ -281,6 +281,42 @@ export class OverleafHttpClient {
     }));
   }
 
+  async createProject(name: string): Promise<{ projectId: string }> {
+    const res = await this.request('/project/new', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ projectName: name, template: 'blank' }),
+    });
+    return this.readNewProjectId(res);
+  }
+
+  async importProjectZip(archive: Blob, name: string): Promise<{ projectId: string }> {
+    const filename = `${name}.zip`;
+    const body = new FormData();
+    body.set('name', filename);
+    body.set('type', archive.type);
+    body.set('qqfile', archive, filename);
+    const res = await this.request('/project/new/upload', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body,
+    });
+    return this.readNewProjectId(res);
+  }
+
+  private async readNewProjectId(res: Response): Promise<{ projectId: string }> {
+    const data = (await res.json().catch(() => null)) as
+      | { project_id?: unknown; success?: boolean }
+      | null;
+    if (data?.success === false || typeof data?.project_id !== 'string' || !data.project_id.trim()) {
+      throw new OverleafMcpError(
+        'Overleaf did not return a new project ID. Check list_projects before retrying.',
+        'HTTP_ERROR'
+      );
+    }
+    return { projectId: data.project_id };
+  }
+
   async createFolder(
     projectId: string,
     name: string,

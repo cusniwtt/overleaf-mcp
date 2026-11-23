@@ -1,3 +1,6 @@
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
+import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { OverleafMcpError } from '../errors.js';
 import {
   extractSectionContent,
@@ -18,6 +21,50 @@ import {
 
 export interface OverleafServiceOptions {
   defaultProject?: string;
+  importDir?: string;
+}
+
+const MAX_ZIP_BYTES = 50 * 1024 * 1024;
+
+function requireInsideImportDir(dir: string, path: string): void {
+  const rel = relative(dir, path);
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new OverleafMcpError('ZIP path must be inside OVERLEAF_IMPORT_DIR.', 'INVALID_ZIP');
+  }
+}
+
+async function readImportZip(importDir: string, zipPath: string): Promise<Blob> {
+  try {
+    const configuredDir = resolve(importDir);
+    const path = resolve(configuredDir, zipPath);
+    requireInsideImportDir(configuredDir, path);
+    const canonicalPath = await realpath(path);
+    requireInsideImportDir(await realpath(configuredDir), canonicalPath);
+    const file = await open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      const { size } = stat;
+      if (!stat.isFile() || size === 0 || size > MAX_ZIP_BYTES) {
+        throw new OverleafMcpError('ZIP must be a nonempty regular file no larger than 50 MiB.', 'INVALID_ZIP');
+      }
+      const bytes = new Uint8Array(size + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      if (offset !== size) {
+        throw new OverleafMcpError('ZIP size changed while reading it. Try again after it is complete.', 'INVALID_ZIP');
+      }
+      return new Blob([bytes.subarray(0, size)], { type: 'application/zip' });
+    } finally {
+      await file.close();
+    }
+  } catch (err) {
+    if (err instanceof OverleafMcpError) throw err;
+    throw new OverleafMcpError('Could not read the ZIP from OVERLEAF_IMPORT_DIR.', 'INVALID_ZIP');
+  }
 }
 
 function extractLatexErrors(logText: string | undefined): {
@@ -49,6 +96,7 @@ export class OverleafService {
   private readonly httpClient: OverleafHttpClient;
   private readonly realtimeClient: OverleafRealtimeClient;
   private readonly defaultProject?: string;
+  private readonly importDir?: string;
   private readonly lastReadVersion = new Map<string, number>();
   private readonly docQueues = new Map<string, Promise<unknown>>();
 
@@ -60,6 +108,7 @@ export class OverleafService {
     this.httpClient = httpClient;
     this.realtimeClient = realtimeClient;
     this.defaultProject = options.defaultProject;
+    this.importDir = options.importDir;
   }
 
   private enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -144,6 +193,25 @@ export class OverleafService {
 
   async listProjects(): Promise<ProjectSummary[]> {
     return this.httpClient.listProjects();
+  }
+
+  async createProject(input: { name: string }): Promise<{ projectId: string }> {
+    return this.httpClient.createProject(input.name);
+  }
+
+  async importProjectZip(input: { zipPath: string; name?: string }): Promise<{ projectId: string }> {
+    if (!this.importDir) {
+      throw new OverleafMcpError('Set OVERLEAF_IMPORT_DIR to enable ZIP import.', 'CONFIG_ERROR');
+    }
+    const extension = extname(input.zipPath);
+    if (extension.toLowerCase() !== '.zip') {
+      throw new OverleafMcpError('zipPath must have a .zip extension.', 'INVALID_ZIP');
+    }
+    const name = input.name ?? basename(input.zipPath, extension).trim();
+    if (!name || /[/\\\0\r\n]/.test(name)) {
+      throw new OverleafMcpError('ZIP project name must be nonempty and cannot contain path separators or line breaks.', 'INVALID_ZIP');
+    }
+    return this.httpClient.importProjectZip(await readImportZip(this.importDir, input.zipPath), name);
   }
 
   async listFiles(input: { project?: string; extension?: string } = {}): Promise<{

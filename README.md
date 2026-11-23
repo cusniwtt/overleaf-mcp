@@ -5,6 +5,7 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 ## Features
 
 - **Project & file discovery:** `list_projects`, `list_files`, `status_summary`
+- **Project creation:** `create_project`, `import_project_zip`
 - **Reading & LaTeX structure:** `read_file`, `get_sections`, `get_section_content` (brace-balanced heading parser, UTF-8/Thai safe)
 - **Live OT editing & file creation:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`
 - **Remote compile check:** `compile_project` (returns status plus `.log` error diagnostics)
@@ -25,6 +26,7 @@ npm run build
 | `OVERLEAF_PASSWORD` | Yes* | — | Login password (*or use `OVERLEAF_PASSWORD_FILE`) |
 | `OVERLEAF_PASSWORD_FILE` | Yes* | — | Path to a file containing your password (recommended) |
 | `OVERLEAF_DEFAULT_PROJECT` | No | — | Default project ID or exact name when `project` is omitted |
+| `OVERLEAF_IMPORT_DIR` | For ZIP import only | — | Dedicated local directory containing ZIPs you want the MCP to upload |
 
 ## Client Setup
 
@@ -70,6 +72,15 @@ Add to your OpenCode config (`~/.config/opencode/opencode.json` or project `open
 ```
 
 *(You can replace `OVERLEAF_PASSWORD_FILE` with `OVERLEAF_PASSWORD` if you prefer inline env vars, and optionally add `OVERLEAF_DEFAULT_PROJECT`.)*
+
+## Creating or Importing a Project
+
+- `create_project` with `{"name":"My Paper"}` creates a new project with Overleaf's starter `main.tex`.
+- `import_project_zip` with `{"zipPath":"my-paper.zip"}` creates a new project from the archive. Pass `name` to override the default project name (`my-paper`).
+
+Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follow-up tools such as `create_file`, `write_file`, and `compile_project`. Neither tool modifies the default project or compiles automatically.
+
+To enable ZIP import, add `OVERLEAF_IMPORT_DIR` (for example, `/home/you/overleaf-imports`) to the MCP server's environment and restart the MCP client. `zipPath` is relative to that directory or an absolute path inside it. Use a dedicated directory under your control; don't put credentials there. The MCP accepts nonempty regular `.zip` files up to 50 MiB, and your Overleaf instance may impose a lower limit.
 
 ## Section Editing & Safety Notes
 

@@ -14,6 +14,7 @@ async function main(): Promise<void> {
   const realtimeClient = new OverleafRealtimeClient(config, httpClient);
   const service = new OverleafService(httpClient, realtimeClient, {
     defaultProject: config.defaultProject,
+    importDir: config.importDir,
   });
 
   const server = createMcpServer(service, [config.password]);

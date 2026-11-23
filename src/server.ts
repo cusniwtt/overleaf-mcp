@@ -11,6 +11,13 @@ const projectArg = z.string().min(1).optional();
 const expectedVersionArg = z.number().int().nonnegative().optional();
 const forceArg = z.boolean().optional();
 
+const projectNameArg = z.string().trim().min(1);
+const createProjectSchema = z.object({ name: projectNameArg });
+const importProjectZipSchema = z.object({
+  zipPath: z.string().min(1),
+  name: projectNameArg.optional(),
+});
+
 const listFilesSchema = z.object({
   project: projectArg,
   extension: z.string().optional(),
@@ -73,6 +80,32 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'create_project',
+    description: 'Create a standalone blank Overleaf CE project with a starter main.tex. Returns the new project ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Name of the new project.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'import_project_zip',
+    description: 'Upload a local ZIP as a new Overleaf CE project. Requires OVERLEAF_IMPORT_DIR. Returns the new project ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        zipPath: {
+          type: 'string',
+          description: 'Path to a ZIP inside OVERLEAF_IMPORT_DIR. Relative paths are relative to that directory.',
+        },
+        name: { type: 'string', description: 'Optional project name; defaults to the ZIP filename without its extension.' },
+      },
+      required: ['zipPath'],
     },
   },
   {
@@ -322,6 +355,12 @@ export function createMcpServer(
       switch (name) {
         case 'list_projects':
           return jsonTextResult(await service.listProjects());
+
+        case 'create_project':
+          return jsonTextResult(await service.createProject(createProjectSchema.parse(args)));
+
+        case 'import_project_zip':
+          return jsonTextResult(await service.importProjectZip(importProjectZipSchema.parse(args)));
 
         case 'list_files':
           return jsonTextResult(await service.listFiles(listFilesSchema.parse(args)));

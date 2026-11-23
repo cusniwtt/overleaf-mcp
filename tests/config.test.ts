@@ -16,6 +16,7 @@ describe('loadConfig', () => {
       email: 'user@example.com',
       password: 'secret-pass',
       defaultProject: undefined,
+      importDir: undefined,
     });
   });
 
