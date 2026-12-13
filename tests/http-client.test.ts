@@ -226,6 +226,55 @@ describe('OverleafHttpClient', () => {
     expect(compiled.logText).toContain('! Undefined control sequence.');
   });
 
+  it('uploads multipart files into a project folder', async () => {
+    let uploadRequest: { url: string; headers: Headers; body: FormData } | undefined;
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+
+      if (url.endsWith('/login') && method === 'GET') {
+        return new Response('<input name="_csrf" value="login-csrf">', {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid1; Path=/' }),
+        });
+      }
+      if (url.endsWith('/login') && method === 'POST') {
+        return Response.json({ redir: '/project' }, {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid2; Path=/' }),
+        });
+      }
+      if (url.endsWith('/project') && method === 'GET') {
+        return new Response('<meta name="ol-csrfToken" content="session-csrf">');
+      }
+      if (url.endsWith('/Project/p1/upload?folder_id=folder-1') && method === 'POST') {
+        uploadRequest = {
+          url,
+          headers,
+          body: init?.body as FormData,
+        };
+        return Response.json({ success: true, entity_id: 'file-1', entity_type: 'file' });
+      }
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+
+    const client = new OverleafHttpClient(baseConfig, fakeFetch);
+    const uploaded = await client.uploadFile(
+      'p1',
+      'folder-1',
+      'figure.png',
+      new Blob(['image bytes'], { type: 'image/png' })
+    );
+
+    expect(uploaded).toEqual({ _id: 'file-1' });
+    expect(uploadRequest?.headers.get('x-csrf-token')).toBe('session-csrf');
+    expect(uploadRequest?.headers.has('content-type')).toBe(false);
+    expect(uploadRequest?.body.get('name')).toBe('figure.png');
+    expect(uploadRequest?.body.get('type')).toBe('image/png');
+    const file = uploadRequest?.body.get('qqfile') as File;
+    expect(file.name).toBe('figure.png');
+    expect(await file.text()).toBe('image bytes');
+  });
+
   it('deduplicates concurrent 401 re-authentication without wiping the fresh session', async () => {
     let loginPosts = 0;
     let sessionGen = 1;

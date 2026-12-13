@@ -39,6 +39,11 @@ function makeMockService(): OverleafService {
       docId: 'd2',
       createdFolders: ['sections'],
     })),
+    uploadFile: vi.fn(async () => ({
+      filePath: 'images/figure.png',
+      fileId: 'f1',
+      createdFolders: ['images'],
+    })),
     compileProject: vi.fn(async () => ({
       status: 'success',
       errors: [],
@@ -48,7 +53,7 @@ function makeMockService(): OverleafService {
 }
 
 describe('MCP server', () => {
-  it('lists all 12 tools and delegates validated tool calls', async () => {
+  it('lists all 13 tools and delegates validated tool calls', async () => {
     const service = makeMockService();
     const server = createMcpServer(service, ['my-secret-pw']);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -70,6 +75,7 @@ describe('MCP server', () => {
       'write_file',
       'write_section',
       'create_file',
+      'upload_file',
       'compile_project',
     ]);
 
@@ -110,6 +116,21 @@ describe('MCP server', () => {
       filePath: 'sections/new.tex',
       content: 'hi',
       project: undefined,
+    });
+
+    const uploadRes = await client.callTool({
+      name: 'upload_file',
+      arguments: {
+        localPath: 'figure.png',
+        filePath: 'images/figure.png',
+        project: 'p1',
+      },
+    });
+    expect(uploadRes.isError).not.toBe(true);
+    expect(service.uploadFile).toHaveBeenCalledWith({
+      localPath: 'figure.png',
+      filePath: 'images/figure.png',
+      project: 'p1',
     });
 
     const compileRes = await client.callTool({

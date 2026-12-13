@@ -68,6 +68,12 @@ const createFileSchema = z.object({
   project: projectArg,
 });
 
+const uploadFileSchema = z.object({
+  localPath: z.string().min(1),
+  filePath: z.string().min(1),
+  project: projectArg,
+});
+
 const compileProjectSchema = z.object({
   project: projectArg,
   rootDocPath: z.string().min(1).optional(),
@@ -295,6 +301,29 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'upload_file',
+    description:
+      'Upload a local file into an Overleaf project. Requires OVERLEAF_IMPORT_DIR; source must be inside that directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        localPath: {
+          type: 'string',
+          description: 'Path to a local file inside OVERLEAF_IMPORT_DIR; relative paths are relative to that directory.',
+        },
+        filePath: {
+          type: 'string',
+          description: 'Project-relative destination path, such as "images/figure.png". Missing folders are created.',
+        },
+        project: {
+          type: 'string',
+          description: 'Project ID or exact name (optional if OVERLEAF_DEFAULT_PROJECT is set).',
+        },
+      },
+      required: ['localPath', 'filePath'],
+    },
+  },
+  {
     name: 'compile_project',
     description: 'Trigger a remote LaTeX compile in Overleaf CE and return compile status plus log diagnostics.',
     inputSchema: {
@@ -387,6 +416,9 @@ export function createMcpServer(
 
         case 'create_file':
           return jsonTextResult(await service.createFile(createFileSchema.parse(args)));
+
+        case 'upload_file':
+          return jsonTextResult(await service.uploadFile(uploadFileSchema.parse(args)));
 
         case 'compile_project':
           return jsonTextResult(await service.compileProject(compileProjectSchema.parse(args)));

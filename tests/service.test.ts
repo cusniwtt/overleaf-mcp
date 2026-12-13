@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { flattenProjectTree, normalizeProjectPath } from '../src/overleaf/tree.js';
 import { OverleafService } from '../src/overleaf/service.js';
@@ -57,6 +60,9 @@ function makeFixture() {
       createdDocs.push({ name, parent });
       return { _id: `doc-${name}`, name };
     }),
+    uploadFile: vi.fn(async (_pid: string, _folderId: string, name: string, _file: Blob) => ({
+      _id: `file-${name}`,
+    })),
     compileProject: vi.fn(async () => ({
       status: 'failure',
       outputFiles: [],
@@ -77,6 +83,7 @@ function makeFixture() {
     }),
     registerCreatedFolder: vi.fn(),
     registerCreatedDoc: vi.fn(),
+    registerCreatedFile: vi.fn(),
   } as unknown as OverleafRealtimeClient;
 
   return {
@@ -229,6 +236,72 @@ describe('OverleafService', () => {
     const files = await svc.listFiles();
     expect(files.files.some((f) => f.path === 'sections/ch1/new.tex')).toBe(true);
     await expect(svc.createFile({ filePath: 'sections/ch1/new.tex' })).rejects.toThrow(/already exists/i);
+  });
+
+  it('uploads local files into project paths and creates missing folders', async () => {
+    const importDir = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const contents = Buffer.from('fake png bytes');
+    await writeFile(join(importDir, 'dashboard.png'), contents);
+
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, {
+        defaultProject: 'p1',
+        importDir,
+      });
+
+      const result = await svc.uploadFile({
+        localPath: 'dashboard.png',
+        filePath: 'screenshots/dashboard.png',
+      });
+
+      expect(httpClient.createFolder).toHaveBeenCalledWith('p1', 'screenshots', 'root-1');
+      const [projectId, folderId, name, uploadedFile] =
+        (httpClient.uploadFile as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect([projectId, folderId, name]).toEqual(['p1', 'fld-screenshots', 'dashboard.png']);
+      expect(uploadedFile.type).toBe('image/png');
+      expect(Buffer.from(await uploadedFile.arrayBuffer())).toEqual(contents);
+      expect(realtimeClient.registerCreatedFile).toHaveBeenCalledWith('p1', 'fld-screenshots', {
+        _id: 'file-dashboard.png',
+        name: 'dashboard.png',
+      });
+      expect(result).toEqual({
+        filePath: 'screenshots/dashboard.png',
+        fileId: 'file-dashboard.png',
+        createdFolders: ['screenshots'],
+      });
+    } finally {
+      await rm(importDir, { recursive: true, force: true });
+    }
+  });
+
+  it('restricts local uploads to OVERLEAF_IMPORT_DIR and rejects existing destinations', async () => {
+    const importDir = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    await writeFile(join(importDir, 'figure.png'), Buffer.from('image bytes'));
+
+    try {
+      const outsideFixture = makeFixture();
+      const outside = new OverleafService(
+        outsideFixture.httpClient,
+        outsideFixture.realtimeClient,
+        { importDir }
+      );
+      await expect(
+        outside.uploadFile({ localPath: '../figure.png', filePath: 'figure.png' })
+      ).rejects.toThrow(/inside OVERLEAF_IMPORT_DIR/);
+
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, {
+        defaultProject: 'p1',
+        importDir,
+      });
+      await expect(
+        svc.uploadFile({ localPath: 'figure.png', filePath: 'fig.png' })
+      ).rejects.toThrow(/already exists/);
+      expect(httpClient.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      await rm(importDir, { recursive: true, force: true });
+    }
   });
 
   it('forwards both rootDocId and rootResourcePath in compileProject and extracts errors', async () => {

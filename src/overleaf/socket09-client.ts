@@ -581,6 +581,17 @@ export class OverleafRealtimeClient {
     }
   }
 
+  registerCreatedFile(
+    projectId: string,
+    parentFolderId: string,
+    file: { _id: string; name: string }
+  ): void {
+    const session = this.sessions.get(projectId);
+    if (session) {
+      addFileToTree(session.project, parentFolderId, file);
+    }
+  }
+
   async joinDoc(projectId: string, docId: string): Promise<JoinedDoc> {
     const session = await this.getSession(projectId);
     const ack = await this.emitWithAck(session, 'joinDoc', [

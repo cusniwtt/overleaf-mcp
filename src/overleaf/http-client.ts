@@ -304,6 +304,39 @@ export class OverleafHttpClient {
     return this.readNewProjectId(res);
   }
 
+  async uploadFile(
+    projectId: string,
+    folderId: string,
+    name: string,
+    file: Blob
+  ): Promise<{ _id: string }> {
+    const body = new FormData();
+    body.set('name', name);
+    body.set('type', file.type || 'application/octet-stream');
+    body.set('qqfile', file, name);
+
+    const query = new URLSearchParams({ folder_id: folderId });
+    const res = await this.request(
+      `/Project/${encodeURIComponent(projectId)}/upload?${query}`,
+      {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        body,
+      }
+    );
+    const data = (await res.json()) as {
+      success?: boolean;
+      entity_id?: unknown;
+    };
+    if (data.success !== true || typeof data.entity_id !== 'string' || !data.entity_id) {
+      throw new OverleafMcpError(
+        'Overleaf did not confirm the file upload. Check the project before retrying.',
+        'HTTP_ERROR'
+      );
+    }
+    return { _id: data.entity_id };
+  }
+
   private async readNewProjectId(res: Response): Promise<{ projectId: string }> {
     const data = (await res.json().catch(() => null)) as
       | { project_id?: unknown; success?: boolean }

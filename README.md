@@ -7,7 +7,7 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 - **Project & file discovery:** `list_projects`, `list_files`, `status_summary`
 - **Project creation:** `create_project`, `import_project_zip`
 - **Reading & LaTeX structure:** `read_file`, `get_sections`, `get_section_content` (brace-balanced heading parser, UTF-8/Thai safe)
-- **Live OT editing & file creation:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`
+- **Live OT editing & file management:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`, `upload_file`
 - **Remote compile check:** `compile_project` (returns status plus `.log` error diagnostics)
 
 ## Build
@@ -26,7 +26,7 @@ npm run build
 | `OVERLEAF_PASSWORD` | Yes* | — | Login password (*or use `OVERLEAF_PASSWORD_FILE`) |
 | `OVERLEAF_PASSWORD_FILE` | Yes* | — | Path to a file containing your password (recommended) |
 | `OVERLEAF_DEFAULT_PROJECT` | No | — | Default project ID or exact name when `project` is omitted |
-| `OVERLEAF_IMPORT_DIR` | For ZIP import only | — | Dedicated local directory containing ZIPs you want the MCP to upload |
+| `OVERLEAF_IMPORT_DIR` | For ZIP import and file upload | — | Dedicated local directory containing files you want the MCP to upload |
 
 ## Client Setup
 
@@ -81,6 +81,8 @@ Add to your OpenCode config (`~/.config/opencode/opencode.json` or project `open
 Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follow-up tools such as `create_file`, `write_file`, and `compile_project`. Neither tool modifies the default project or compiles automatically.
 
 To enable ZIP import, add `OVERLEAF_IMPORT_DIR` (for example, `/home/you/overleaf-imports`) to the MCP server's environment and restart the MCP client. `zipPath` is relative to that directory or an absolute path inside it. Use a dedicated directory under your control; don't put credentials there. The MCP accepts nonempty regular `.zip` files up to 50 MiB, and your Overleaf instance may impose a lower limit.
+
+Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a file inside `OVERLEAF_IMPORT_DIR` and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. The MCP accepts nonempty regular files up to 50 MiB. Existing project paths are not overwritten.
 
 ## Section Editing & Safety Notes
 

@@ -24,28 +24,43 @@ export interface OverleafServiceOptions {
   importDir?: string;
 }
 
-const MAX_ZIP_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
-function requireInsideImportDir(dir: string, path: string): void {
+function requireInsideImportDir(
+  dir: string,
+  path: string,
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+): void {
   const rel = relative(dir, path);
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new OverleafMcpError('ZIP path must be inside OVERLEAF_IMPORT_DIR.', 'INVALID_ZIP');
+    const label = errorCode === 'INVALID_ZIP' ? 'ZIP' : 'File';
+    throw new OverleafMcpError(`${label} path must be inside OVERLEAF_IMPORT_DIR.`, errorCode);
   }
 }
 
-async function readImportZip(importDir: string, zipPath: string): Promise<Blob> {
+async function readImportFile(
+  importDir: string,
+  localPath: string,
+  contentType: string,
+  label: 'file' | 'ZIP',
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+): Promise<Blob> {
   try {
     const configuredDir = resolve(importDir);
-    const path = resolve(configuredDir, zipPath);
-    requireInsideImportDir(configuredDir, path);
+    const path = resolve(configuredDir, localPath);
+    requireInsideImportDir(configuredDir, path, errorCode);
     const canonicalPath = await realpath(path);
-    requireInsideImportDir(await realpath(configuredDir), canonicalPath);
+    requireInsideImportDir(await realpath(configuredDir), canonicalPath, errorCode);
     const file = await open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await file.stat();
       const { size } = stat;
-      if (!stat.isFile() || size === 0 || size > MAX_ZIP_BYTES) {
-        throw new OverleafMcpError('ZIP must be a nonempty regular file no larger than 50 MiB.', 'INVALID_ZIP');
+      if (!stat.isFile() || size === 0 || size > MAX_UPLOAD_BYTES) {
+        const description = label === 'ZIP' ? 'ZIP' : 'File';
+        throw new OverleafMcpError(
+          `${description} must be a nonempty regular file no larger than 50 MiB.`,
+          errorCode
+        );
       }
       const bytes = new Uint8Array(size + 1);
       let offset = 0;
@@ -55,16 +70,43 @@ async function readImportZip(importDir: string, zipPath: string): Promise<Blob> 
         offset += bytesRead;
       }
       if (offset !== size) {
-        throw new OverleafMcpError('ZIP size changed while reading it. Try again after it is complete.', 'INVALID_ZIP');
+        throw new OverleafMcpError(
+          `${label} size changed while reading it. Try again after it is complete.`,
+          errorCode
+        );
       }
-      return new Blob([bytes.subarray(0, size)], { type: 'application/zip' });
+      return new Blob([bytes.subarray(0, size)], { type: contentType });
     } finally {
       await file.close();
     }
   } catch (err) {
     if (err instanceof OverleafMcpError) throw err;
-    throw new OverleafMcpError('Could not read the ZIP from OVERLEAF_IMPORT_DIR.', 'INVALID_ZIP');
+    const description = label === 'ZIP' ? 'ZIP' : 'file';
+    throw new OverleafMcpError(
+      `Could not read the ${description} from OVERLEAF_IMPORT_DIR.`,
+      errorCode
+    );
   }
+}
+
+function contentTypeForPath(filePath: string): string {
+  const types: Record<string, string> = {
+    '.bmp': 'image/bmp',
+    '.gif': 'image/gif',
+    '.jpeg': 'image/jpeg',
+    '.jpg': 'image/jpeg',
+    '.pdf': 'application/pdf',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.tif': 'image/tiff',
+    '.tiff': 'image/tiff',
+    '.webp': 'image/webp',
+  };
+  return types[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+}
+
+async function readImportZip(importDir: string, zipPath: string): Promise<Blob> {
+  return readImportFile(importDir, zipPath, 'application/zip', 'ZIP', 'INVALID_ZIP');
 }
 
 function extractLatexErrors(logText: string | undefined): {
@@ -212,6 +254,76 @@ export class OverleafService {
       throw new OverleafMcpError('ZIP project name must be nonempty and cannot contain path separators or line breaks.', 'INVALID_ZIP');
     }
     return this.httpClient.importProjectZip(await readImportZip(this.importDir, input.zipPath), name);
+  }
+
+  async uploadFile(input: {
+    localPath: string;
+    filePath: string;
+    project?: string;
+  }): Promise<{ filePath: string; fileId: string; createdFolders: string[] }> {
+    if (!this.importDir) {
+      throw new OverleafMcpError('Set OVERLEAF_IMPORT_DIR to enable file uploads.', 'CONFIG_ERROR');
+    }
+
+    const normalized = normalizeProjectPath(input.filePath);
+    const file = await readImportFile(
+      this.importDir,
+      input.localPath,
+      contentTypeForPath(input.localPath),
+      'file',
+      'INVALID_FILE'
+    );
+    const project = await this.resolveProject(input.project);
+
+    return this.enqueue(`project:${project.id}`, async () => {
+      const payload = await this.realtimeClient.joinProject(project.id);
+      const tree = flattenProjectTree(payload.rootFolder);
+
+      if (tree.entities.some((entity) => entity.path === normalized) || tree.foldersByPath.has(normalized)) {
+        throw new OverleafMcpError(
+          `Path "${normalized}" already exists in project.`,
+          'FILE_EXISTS'
+        );
+      }
+
+      const parts = normalized.split('/');
+      const fileName = parts.pop()!;
+      let parentFolderId = tree.rootFolderId;
+      const createdFolders: string[] = [];
+      let currentPath = '';
+
+      for (const segment of parts) {
+        currentPath = currentPath ? `${currentPath}/${segment}` : segment;
+        const existingId = tree.foldersByPath.get(currentPath);
+        if (existingId) {
+          parentFolderId = existingId;
+        } else {
+          if (tree.entities.some((entity) => entity.path === currentPath)) {
+            throw new OverleafMcpError(
+              `Cannot create folder "${currentPath}" because a file already exists there.`,
+              'PATH_CONFLICT'
+            );
+          }
+          const created = await this.httpClient.createFolder(project.id, segment, parentFolderId);
+          tree.foldersByPath.set(currentPath, created._id);
+          this.realtimeClient.registerCreatedFolder(project.id, parentFolderId, created);
+          parentFolderId = created._id;
+          createdFolders.push(currentPath);
+        }
+      }
+
+      const uploaded = await this.httpClient.uploadFile(project.id, parentFolderId, fileName, file);
+      this.realtimeClient.registerCreatedFile(project.id, parentFolderId, {
+        _id: uploaded._id,
+        name: fileName,
+      });
+
+      return {
+        filePath: normalized,
+        fileId: uploaded._id,
+        createdFolders,
+      };
+    });
   }
 
   async listFiles(input: { project?: string; extension?: string } = {}): Promise<{
