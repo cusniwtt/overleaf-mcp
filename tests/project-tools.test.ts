@@ -123,6 +123,20 @@ describe('new project tools', () => {
     }, { importDir });
   });
 
+  it('imports an absolute ZIP without OVERLEAF_IMPORT_DIR', async () => {
+    const zipPath = join(fixture, 'standalone.zip');
+    await writeFile(zipPath, zip);
+
+    await withClient(async (client, fetchMock) => {
+      const result = await client.callTool({
+        name: 'import_project_zip',
+        arguments: { zipPath },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(fetchMock.mock.calls.some(([url]) => url === `${baseUrl}/project/new/upload`)).toBe(true);
+    });
+  });
+
   it.each(['disabled', 'outside', 'symlink', 'directory', 'oversize'] as const)(
     'does not upload when the ZIP is %s',
     async (kind) => {
@@ -146,7 +160,7 @@ describe('new project tools', () => {
         const result = await client.callTool({ name: 'import_project_zip', arguments: { zipPath } });
         expect(result.isError).toBe(true);
         const error = {
-          disabled: 'Set OVERLEAF_IMPORT_DIR',
+          disabled: 'Absolute paths are required',
           outside: 'must be inside OVERLEAF_IMPORT_DIR',
           symlink: 'must be inside OVERLEAF_IMPORT_DIR',
           directory: 'regular file',

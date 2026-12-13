@@ -7,6 +7,7 @@ export interface OverleafConfig {
   password: string;
   defaultProject?: string;
   importDir?: string;
+  passwordFile?: string;
 }
 
 const DEFAULT_OVERLEAF_URL = 'http://localhost:12980';
@@ -27,8 +28,9 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   }
 
   let password = env.OVERLEAF_PASSWORD?.trim();
-  if (!password && env.OVERLEAF_PASSWORD_FILE?.trim()) {
-    const filePath = env.OVERLEAF_PASSWORD_FILE.trim();
+  const passwordFile = env.OVERLEAF_PASSWORD_FILE?.trim() || undefined;
+  if (!password && passwordFile) {
+    const filePath = passwordFile;
     try {
       password = (await readFile(filePath, 'utf8')).trim();
     } catch (err) {
@@ -49,5 +51,5 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   const defaultProject = env.OVERLEAF_DEFAULT_PROJECT?.trim() || undefined;
   const importDir = env.OVERLEAF_IMPORT_DIR?.trim() || undefined;
 
-  return { url, email, password, defaultProject, importDir };
+  return { url, email, password, defaultProject, importDir, passwordFile };
 }

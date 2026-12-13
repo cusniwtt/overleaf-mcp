@@ -101,13 +101,15 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'import_project_zip',
-    description: 'Upload a local ZIP as a new Overleaf CE project. Requires OVERLEAF_IMPORT_DIR. Returns the new project ID.',
+    description:
+      'Upload a local ZIP as a new Overleaf CE project. OVERLEAF_IMPORT_DIR is optional; without it, zipPath must be absolute and pass local-file security checks. Returns the new project ID.',
     inputSchema: {
       type: 'object',
       properties: {
         zipPath: {
           type: 'string',
-          description: 'Path to a ZIP inside OVERLEAF_IMPORT_DIR. Relative paths are relative to that directory.',
+          description:
+            'ZIP path. If OVERLEAF_IMPORT_DIR is set, path must resolve inside it; otherwise use an absolute path. Resolved source must end in .zip; direct paths also pass sensitive-path checks.',
         },
         name: { type: 'string', description: 'Optional project name; defaults to the ZIP filename without its extension.' },
       },
@@ -303,13 +305,14 @@ const TOOL_DEFINITIONS = [
   {
     name: 'upload_file',
     description:
-      'Upload a local file into an Overleaf project. Requires OVERLEAF_IMPORT_DIR; source must be inside that directory.',
+      'Upload a local file into an Overleaf project. OVERLEAF_IMPORT_DIR is optional; without it, localPath must be absolute and pass sensitive-path and report-asset extension checks.',
     inputSchema: {
       type: 'object',
       properties: {
         localPath: {
           type: 'string',
-          description: 'Path to a local file inside OVERLEAF_IMPORT_DIR; relative paths are relative to that directory.',
+          description:
+            'Local source path. If OVERLEAF_IMPORT_DIR is set, path must resolve inside it; otherwise use an absolute path with an allowed report-asset extension.',
         },
         filePath: {
           type: 'string',

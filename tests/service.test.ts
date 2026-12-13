@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -52,6 +52,7 @@ function makeFixture() {
 
   const httpClient = {
     listProjects: vi.fn(async () => projects),
+    importProjectZip: vi.fn(async () => ({ projectId: 'new-project' })),
     createFolder: vi.fn(async (_pid: string, name: string, parent: string) => {
       createdFolders.push({ name, parent });
       return { _id: `fld-${name}`, name };
@@ -104,6 +105,23 @@ describe('tree helpers', () => {
     expect(() => normalizeProjectPath('/abs/path.tex')).toThrow(OverleafMcpError);
     expect(() => normalizeProjectPath('')).toThrow(OverleafMcpError);
     expect(normalizeProjectPath('sections/intro.tex')).toBe('sections/intro.tex');
+  });
+
+  it('requires the resolved ZIP path to keep its .zip extension', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const pdfPath = join(root, 'paper.pdf');
+    const zipAlias = join(root, 'paper.zip');
+    await writeFile(pdfPath, Buffer.from('not a zip'));
+    await symlink(pdfPath, zipAlias);
+
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient);
+      await expect(svc.importProjectZip({ zipPath: zipAlias })).rejects.toThrow(/must use \.zip/);
+      expect(httpClient.importProjectZip).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('flattens rootFolder into entities and folder path map', () => {
@@ -270,14 +288,179 @@ describe('OverleafService', () => {
         fileId: 'file-dashboard.png',
         createdFolders: ['screenshots'],
       });
+      const absoluteResult = await svc.uploadFile({
+        localPath: join(importDir, 'dashboard.png'),
+        filePath: 'screenshots/second.png',
+      });
+      expect(absoluteResult.filePath).toBe('screenshots/second.png');
+      expect(httpClient.uploadFile).toHaveBeenCalledTimes(2);
     } finally {
       await rm(importDir, { recursive: true, force: true });
     }
   });
 
+  it('accepts absolute upload paths without OVERLEAF_IMPORT_DIR, including benign dot-parent paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const imagePath = join(root, '.gemini', 'antigravity-cli', 'brain', 'images', 'figure.png');
+    await mkdir(join(root, '.gemini', 'antigravity-cli', 'brain', 'images'), { recursive: true });
+    await writeFile(imagePath, Buffer.from('png'));
+
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+      const result = await svc.uploadFile({
+        localPath: imagePath,
+        filePath: 'images/figure.png',
+      });
+
+      expect(result.filePath).toBe('images/figure.png');
+      expect(httpClient.uploadFile).toHaveBeenCalledOnce();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires absolute upload and ZIP paths when OVERLEAF_IMPORT_DIR is unset', async () => {
+    const { httpClient, realtimeClient } = makeFixture();
+    const svc = new OverleafService(httpClient, realtimeClient);
+
+    await expect(
+      svc.uploadFile({ localPath: 'figure.png', filePath: 'images/figure.png' })
+    ).rejects.toThrow(/Absolute paths are required/);
+    await expect(svc.importProjectZip({ zipPath: 'paper.zip' })).rejects.toThrow(
+      /Absolute paths are required/
+    );
+    expect(httpClient.listProjects).not.toHaveBeenCalled();
+  });
+
+  it('checks ZIP extension on the resolved path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const archiveTarget = join(root, 'archive.pdf');
+    const zipAlias = join(root, 'archive.zip');
+    const sensitiveZipAlias = join(root, 'system.zip');
+    await writeFile(archiveTarget, Buffer.from('not a zip'));
+    await symlink(archiveTarget, zipAlias);
+    await symlink('/etc/passwd', sensitiveZipAlias);
+
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient);
+      await expect(svc.importProjectZip({ zipPath: zipAlias })).rejects.toThrow(/must use \.zip/);
+      await expect(
+        svc.importProjectZip({ zipPath: sensitiveZipAlias })
+      ).rejects.toThrow(/sensitive locations/);
+      expect(httpClient.importProjectZip).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['.env', '.key', '.pem', '.json', '.sh', 'id_rsa'])(
+    'rejects direct uploads with disallowed or missing extension: %s',
+    async (filename) => {
+      const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+      const path = join(root, filename);
+      await writeFile(path, Buffer.from('not for upload'));
+
+      try {
+        const { httpClient, realtimeClient } = makeFixture();
+        const svc = new OverleafService(httpClient, realtimeClient);
+        await expect(
+          svc.uploadFile({ localPath: path, filePath: 'images/asset.png' })
+        ).rejects.toThrow();
+        expect(httpClient.listProjects).not.toHaveBeenCalled();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('resolves symlinks before enforcing extension and sensitive-path guards', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const secret = join(root, 'private.key');
+    const extensionAlias = join(root, 'looks-safe.png');
+    const image = join(root, 'image.png');
+    const privateAlias = join(root, 'looks-private.key');
+    const sensitiveAlias = join(root, 'system-file.png');
+    await writeFile(secret, Buffer.from('secret'));
+    await writeFile(image, Buffer.from('image'));
+    await symlink(secret, extensionAlias);
+    await symlink(image, privateAlias);
+    await symlink('/etc/passwd', sensitiveAlias);
+
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient);
+      await expect(
+        svc.uploadFile({ localPath: extensionAlias, filePath: 'images/asset.png' })
+      ).rejects.toThrow(/supported report asset extensions/);
+      await expect(
+        svc.uploadFile({ localPath: privateAlias, filePath: 'images/asset.png' })
+      ).rejects.toThrow(/supported report asset extensions/);
+      await expect(
+        svc.uploadFile({ localPath: sensitiveAlias, filePath: 'images/asset.png' })
+      ).rejects.toThrow(/sensitive locations/);
+      expect(httpClient.listProjects).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks sensitive directories, password files, hidden basenames, and .git paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const home = join(root, 'home');
+    const deniedPaths = [
+      '/etc/passwd',
+      '/proc/version',
+      '/sys/kernel/uevent_seqnum',
+      '/dev/null',
+      join(root, '.git', 'asset.png'),
+      join(home, '.ssh', 'asset.png'),
+      join(home, '.aws', 'asset.png'),
+      join(home, '.gnupg', 'asset.png'),
+      join(home, '.kube', 'asset.png'),
+      join(home, '.config', 'overleaf-mcp', 'asset.png'),
+    ];
+    const passwordFile = join(root, 'credentials.png');
+    const hiddenFile = join(root, '.secret.png');
+    await mkdir(join(root, '.git'), { recursive: true });
+    for (const dir of [
+      join(home, '.ssh'),
+      join(home, '.aws'),
+      join(home, '.gnupg'),
+      join(home, '.kube'),
+      join(home, '.config', 'overleaf-mcp'),
+    ]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'asset.png'), Buffer.from('blocked'));
+    }
+    await writeFile(join(root, '.git', 'asset.png'), Buffer.from('blocked'));
+    await writeFile(passwordFile, Buffer.from('blocked'));
+    await writeFile(hiddenFile, Buffer.from('blocked'));
+
+    vi.stubEnv('HOME', home);
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { passwordFile });
+      for (const path of [...deniedPaths, passwordFile, hiddenFile]) {
+        await expect(
+          svc.uploadFile({ localPath: path, filePath: 'images/asset.png' })
+        ).rejects.toThrow();
+      }
+      expect(httpClient.listProjects).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('restricts local uploads to OVERLEAF_IMPORT_DIR and rejects existing destinations', async () => {
-    const importDir = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-upload-'));
+    const importDir = join(root, 'allowed');
+    await mkdir(importDir);
     await writeFile(join(importDir, 'figure.png'), Buffer.from('image bytes'));
+    await writeFile(join(root, 'outside.png'), Buffer.from('outside'));
+    await symlink(join(root, 'outside.png'), join(importDir, 'escaping-link.png'));
 
     try {
       const outsideFixture = makeFixture();
@@ -287,7 +470,10 @@ describe('OverleafService', () => {
         { importDir }
       );
       await expect(
-        outside.uploadFile({ localPath: '../figure.png', filePath: 'figure.png' })
+        outside.uploadFile({ localPath: '../outside.png', filePath: 'figure.png' })
+      ).rejects.toThrow(/inside OVERLEAF_IMPORT_DIR/);
+      await expect(
+        outside.uploadFile({ localPath: 'escaping-link.png', filePath: 'images/linked.png' })
       ).rejects.toThrow(/inside OVERLEAF_IMPORT_DIR/);
 
       const { httpClient, realtimeClient } = makeFixture();
@@ -300,7 +486,7 @@ describe('OverleafService', () => {
       ).rejects.toThrow(/already exists/);
       expect(httpClient.uploadFile).not.toHaveBeenCalled();
     } finally {
-      await rm(importDir, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

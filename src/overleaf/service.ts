@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { OverleafMcpError } from '../errors.js';
 import {
   extractSectionContent,
@@ -22,9 +23,14 @@ import {
 export interface OverleafServiceOptions {
   defaultProject?: string;
   importDir?: string;
+  passwordFile?: string;
 }
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const UPLOAD_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.svg', '.eps',
+  '.bib', '.tex', '.sty', '.cls', '.bst', '.csv', '.tsv', '.txt', '.md',
+]);
 
 function requireInsideImportDir(
   dir: string,
@@ -38,19 +44,119 @@ function requireInsideImportDir(
   }
 }
 
+function isPathInside(dir: string, path: string): boolean {
+  const rel = relative(dir, path);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function assertAllowedExtensions(
+  inputPath: string,
+  resolvedPath: string,
+  allowedExtensions: ReadonlySet<string>,
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP',
+  label: 'file' | 'ZIP'
+): void {
+  const extensions = [extname(inputPath).toLowerCase(), extname(resolvedPath).toLowerCase()];
+  if (extensions.some((extension) => !allowedExtensions.has(extension))) {
+    const allowed = label === 'ZIP' ? '.zip' : 'supported report asset extensions';
+    throw new OverleafMcpError(`${label} must use ${allowed}.`, errorCode);
+  }
+}
+
+async function assertSafeDirectPath(
+  inputPath: string,
+  resolvedPath: string,
+  passwordFile: string | undefined,
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+): Promise<void> {
+  const sensitiveDirectories = [
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+    resolve(homedir(), '.ssh'),
+    resolve(homedir(), '.aws'),
+    resolve(homedir(), '.gnupg'),
+    resolve(homedir(), '.kube'),
+    resolve(homedir(), '.config', 'overleaf-mcp'),
+  ];
+  const passwordPaths = passwordFile ? [resolve(passwordFile)] : [];
+  if (passwordFile) {
+    try {
+      passwordPaths.push(await realpath(passwordFile));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw new OverleafMcpError(
+          'Could not validate OVERLEAF_PASSWORD_FILE before upload.',
+          errorCode
+        );
+      }
+    }
+  }
+
+  if (
+    sensitiveDirectories.some((dir) => isPathInside(dir, resolvedPath)) ||
+    resolvedPath.split(sep).includes('.git') ||
+    passwordPaths.includes(resolvedPath)
+  ) {
+    throw new OverleafMcpError('Files in sensitive locations cannot be uploaded.', errorCode);
+  }
+
+  if (basename(inputPath).startsWith('.') || basename(resolvedPath).startsWith('.')) {
+    throw new OverleafMcpError('Hidden filenames cannot be uploaded.', errorCode);
+  }
+}
+
 async function readImportFile(
-  importDir: string,
+  importDir: string | undefined,
   localPath: string,
   contentType: string,
   label: 'file' | 'ZIP',
-  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP',
+  passwordFile?: string
 ): Promise<Blob> {
   try {
-    const configuredDir = resolve(importDir);
-    const path = resolve(configuredDir, localPath);
-    requireInsideImportDir(configuredDir, path, errorCode);
-    const canonicalPath = await realpath(path);
-    requireInsideImportDir(await realpath(configuredDir), canonicalPath, errorCode);
+    const configuredDir = importDir ? resolve(importDir) : undefined;
+    const path = configuredDir ? resolve(configuredDir, localPath) : resolve(localPath);
+    const absoluteInputPath = isAbsolute(localPath);
+    let canonicalPath: string;
+    try {
+      canonicalPath = await realpath(path);
+    } catch (err) {
+      if (configuredDir) requireInsideImportDir(configuredDir, path, errorCode);
+      if (!absoluteInputPath) {
+        throw new OverleafMcpError(
+          'Absolute paths are required when OVERLEAF_IMPORT_DIR is not set.',
+          errorCode
+        );
+      }
+      throw err;
+    }
+
+    if (configuredDir) {
+      requireInsideImportDir(configuredDir, path, errorCode);
+      requireInsideImportDir(await realpath(configuredDir), canonicalPath, errorCode);
+    } else {
+      if (!absoluteInputPath) {
+        throw new OverleafMcpError(
+          'Absolute paths are required when OVERLEAF_IMPORT_DIR is not set.',
+          errorCode
+        );
+      }
+      await assertSafeDirectPath(localPath, canonicalPath, passwordFile, errorCode);
+    }
+
+    const allowedExtensions =
+      label === 'ZIP'
+        ? new Set(['.zip'])
+        : configuredDir
+          ? undefined
+          : UPLOAD_EXTENSIONS;
+    if (allowedExtensions) {
+      assertAllowedExtensions(localPath, canonicalPath, allowedExtensions, errorCode, label);
+    }
+
     const file = await open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await file.stat();
@@ -82,8 +188,9 @@ async function readImportFile(
   } catch (err) {
     if (err instanceof OverleafMcpError) throw err;
     const description = label === 'ZIP' ? 'ZIP' : 'file';
+    const location = importDir ? 'OVERLEAF_IMPORT_DIR' : 'the absolute path';
     throw new OverleafMcpError(
-      `Could not read the ${description} from OVERLEAF_IMPORT_DIR.`,
+      `Could not read the ${description} from ${location}.`,
       errorCode
     );
   }
@@ -105,8 +212,19 @@ function contentTypeForPath(filePath: string): string {
   return types[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 
-async function readImportZip(importDir: string, zipPath: string): Promise<Blob> {
-  return readImportFile(importDir, zipPath, 'application/zip', 'ZIP', 'INVALID_ZIP');
+async function readImportZip(
+  importDir: string | undefined,
+  zipPath: string,
+  passwordFile?: string
+): Promise<Blob> {
+  return readImportFile(
+    importDir,
+    zipPath,
+    'application/zip',
+    'ZIP',
+    'INVALID_ZIP',
+    passwordFile
+  );
 }
 
 function extractLatexErrors(logText: string | undefined): {
@@ -139,6 +257,7 @@ export class OverleafService {
   private readonly realtimeClient: OverleafRealtimeClient;
   private readonly defaultProject?: string;
   private readonly importDir?: string;
+  private readonly passwordFile?: string;
   private readonly lastReadVersion = new Map<string, number>();
   private readonly docQueues = new Map<string, Promise<unknown>>();
 
@@ -151,6 +270,7 @@ export class OverleafService {
     this.realtimeClient = realtimeClient;
     this.defaultProject = options.defaultProject;
     this.importDir = options.importDir;
+    this.passwordFile = options.passwordFile;
   }
 
   private enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -242,18 +362,13 @@ export class OverleafService {
   }
 
   async importProjectZip(input: { zipPath: string; name?: string }): Promise<{ projectId: string }> {
-    if (!this.importDir) {
-      throw new OverleafMcpError('Set OVERLEAF_IMPORT_DIR to enable ZIP import.', 'CONFIG_ERROR');
-    }
+    const archive = await readImportZip(this.importDir, input.zipPath, this.passwordFile);
     const extension = extname(input.zipPath);
-    if (extension.toLowerCase() !== '.zip') {
-      throw new OverleafMcpError('zipPath must have a .zip extension.', 'INVALID_ZIP');
-    }
     const name = input.name ?? basename(input.zipPath, extension).trim();
     if (!name || /[/\\\0\r\n]/.test(name)) {
       throw new OverleafMcpError('ZIP project name must be nonempty and cannot contain path separators or line breaks.', 'INVALID_ZIP');
     }
-    return this.httpClient.importProjectZip(await readImportZip(this.importDir, input.zipPath), name);
+    return this.httpClient.importProjectZip(archive, name);
   }
 
   async uploadFile(input: {
@@ -261,17 +376,14 @@ export class OverleafService {
     filePath: string;
     project?: string;
   }): Promise<{ filePath: string; fileId: string; createdFolders: string[] }> {
-    if (!this.importDir) {
-      throw new OverleafMcpError('Set OVERLEAF_IMPORT_DIR to enable file uploads.', 'CONFIG_ERROR');
-    }
-
     const normalized = normalizeProjectPath(input.filePath);
     const file = await readImportFile(
       this.importDir,
       input.localPath,
       contentTypeForPath(input.localPath),
       'file',
-      'INVALID_FILE'
+      'INVALID_FILE',
+      this.passwordFile
     );
     const project = await this.resolveProject(input.project);
 

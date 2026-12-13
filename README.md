@@ -26,7 +26,7 @@ npm run build
 | `OVERLEAF_PASSWORD` | Yes* | — | Login password (*or use `OVERLEAF_PASSWORD_FILE`) |
 | `OVERLEAF_PASSWORD_FILE` | Yes* | — | Path to a file containing your password (recommended) |
 | `OVERLEAF_DEFAULT_PROJECT` | No | — | Default project ID or exact name when `project` is omitted |
-| `OVERLEAF_IMPORT_DIR` | For ZIP import and file upload | — | Dedicated local directory containing files you want the MCP to upload |
+| `OVERLEAF_IMPORT_DIR` | No | — | Optional strict source directory for ZIP imports and file uploads; without it, absolute paths use built-in security guards |
 
 ## Client Setup
 
@@ -80,9 +80,11 @@ Add to your OpenCode config (`~/.config/opencode/opencode.json` or project `open
 
 Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follow-up tools such as `create_file`, `write_file`, and `compile_project`. Neither tool modifies the default project or compiles automatically.
 
-To enable ZIP import, add `OVERLEAF_IMPORT_DIR` (for example, `/home/you/overleaf-imports`) to the MCP server's environment and restart the MCP client. `zipPath` is relative to that directory or an absolute path inside it. Use a dedicated directory under your control; don't put credentials there. The MCP accepts nonempty regular `.zip` files up to 50 MiB, and your Overleaf instance may impose a lower limit.
+`OVERLEAF_IMPORT_DIR` is optional. When set, ZIP and file source paths must resolve inside that directory; relative paths are based there. When unset, use absolute paths. The MCP resolves symlinks before validation and only reads nonempty regular files up to 50 MiB. ZIP imports require `.zip`. In direct-path mode (no import directory), file uploads allow `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`, `.svg`, `.eps`, `.bib`, `.tex`, `.sty`, `.cls`, `.bst`, `.csv`, `.tsv`, `.txt`, or `.md`.
 
-Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a file inside `OVERLEAF_IMPORT_DIR` and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. The MCP accepts nonempty regular files up to 50 MiB. Existing project paths are not overwritten.
+Without `OVERLEAF_IMPORT_DIR`, direct paths under `/etc`, `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/overleaf-mcp`, any `.git` directory, and `OVERLEAF_PASSWORD_FILE` are blocked. Hidden filenames are blocked; benign hidden parent directories (such as `.gemini`) remain allowed. These guards apply to resolved paths, so symlinks cannot bypass them.
+
+Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a permitted source file and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. Existing project paths are not overwritten.
 
 ## Section Editing & Safety Notes
 

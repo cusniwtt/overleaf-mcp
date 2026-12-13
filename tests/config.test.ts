@@ -17,6 +17,7 @@ describe('loadConfig', () => {
       password: 'secret-pass',
       defaultProject: undefined,
       importDir: undefined,
+      passwordFile: undefined,
     });
   });
 
@@ -33,6 +34,7 @@ describe('loadConfig', () => {
     expect(cfg.url).toBe('http://127.0.0.1:12980');
     expect(cfg.password).toBe('file-secret');
     expect(cfg.defaultProject).toBe('My Paper');
+    expect(cfg.passwordFile).toBe(pwFile);
   });
 
   it('throws clear error when email or password is missing', async () => {
