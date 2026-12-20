@@ -10,6 +10,32 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 - **Live OT editing & file management:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`, `upload_file`
 - **Remote compile and PDF download:** `compile_project` (status, concise LaTeX errors/warnings, and log excerpt), `download_pdf`
 - **Compiler and main document:** `set_project_settings`, plus compiler in `status_summary`
+- **Project management:** `rename_entity`, `delete_entity`, `rename_project`, `trash_project`, `delete_project`
+
+## Available Tools
+
+| Tool | Purpose |
+|---|---|
+| `list_projects` | List accessible projects |
+| `create_project` | Create a blank project |
+| `import_project_zip` | Import a local ZIP project |
+| `list_files` | List project files |
+| `status_summary` | Show main file, compiler, sections, and file count |
+| `read_file` | Read a UTF-8 project document |
+| `get_sections` | Parse LaTeX section headings |
+| `get_section_content` | Read one LaTeX section |
+| `write_file` | Replace a UTF-8 document |
+| `write_section` | Replace one LaTeX section |
+| `create_file` | Create a text document |
+| `upload_file` | Upload an image, document, font, or other allowed asset |
+| `compile_project` | Compile and report status, errors, warnings, and log excerpt |
+| `download_pdf` | Compile and save the generated PDF |
+| `set_project_settings` | Set compiler and main document |
+| `rename_entity` | Rename a document, file, or folder |
+| `delete_entity` | Delete a document, file, or folder with confirmation |
+| `rename_project` | Rename a project by exact ID |
+| `trash_project` | Move a project to trash with confirmation |
+| `delete_project` | Permanently delete a project with confirmation |
 
 ## Build
 
