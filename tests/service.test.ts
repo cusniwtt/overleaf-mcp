@@ -63,6 +63,11 @@ function makeFixture() {
       return { _id: `doc-${name}`, name };
     }),
     setProjectSettings: vi.fn(async () => {}),
+    renameEntity: vi.fn(async () => {}),
+    deleteEntity: vi.fn(async () => {}),
+    renameProject: vi.fn(async () => {}),
+    trashProject: vi.fn(async () => {}),
+    deleteProject: vi.fn(async () => {}),
     uploadFile: vi.fn(async (_pid: string, _folderId: string, name: string, _file: Blob) => ({
       _id: `file-${name}`,
     })),
@@ -186,6 +191,43 @@ describe('OverleafService', () => {
       compiler: 'lualatex',
       rootDocPath: 'sections/intro.tex',
     });
+  });
+
+  it('renames entities and guards delete and project trash operations', async () => {
+    const { httpClient, realtimeClient } = makeFixture();
+    const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+
+    await expect(
+      svc.renameEntity({ project: 'p1', entityId: 'd-main', entityType: 'doc', name: 'report.tex' })
+    ).resolves.toEqual({ entityId: 'd-main', entityType: 'doc', name: 'report.tex' });
+    expect(httpClient.renameEntity).toHaveBeenCalledWith('p1', 'doc', 'd-main', 'report.tex');
+
+    await expect(
+      svc.deleteEntity({ project: 'p1', entityId: 'f-img', entityType: 'file', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.deleteEntity({ project: 'p1', entityId: 'f-img', entityType: 'file', confirm: true })
+    ).resolves.toEqual({ entityId: 'f-img', entityType: 'file', deleted: true });
+    expect(httpClient.deleteEntity).toHaveBeenCalledWith('p1', 'file', 'f-img');
+
+    await expect(
+      svc.renameProject({ projectId: 'p1', name: 'Renamed Paper' })
+    ).resolves.toEqual({ projectId: 'p1', name: 'Renamed Paper' });
+
+    await expect(
+      svc.trashProject({ projectId: 'p1', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.trashProject({ projectId: 'p1', confirm: true })
+    ).resolves.toEqual({ projectId: 'p1', trashed: true });
+
+    await expect(
+      svc.deleteProject({ projectId: 'p1', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.deleteProject({ projectId: 'p1', confirm: true })
+    ).resolves.toEqual({ projectId: 'p1', deleted: true });
+    expect(httpClient.deleteProject).toHaveBeenCalledWith('p1');
   });
 
   it('rejects binary file entities on readFile', async () => {

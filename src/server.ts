@@ -92,6 +92,35 @@ const setProjectSettingsSchema = z.object({
   rootDocPath: z.string().min(1).optional(),
 });
 
+const renameEntitySchema = z.object({
+  project: projectArg,
+  entityId: z.string().min(1),
+  entityType: z.enum(['doc', 'file', 'folder']),
+  name: z.string().min(1),
+});
+
+const deleteEntitySchema = z.object({
+  project: projectArg,
+  entityId: z.string().min(1),
+  entityType: z.enum(['doc', 'file', 'folder']),
+  confirm: z.boolean(),
+});
+
+const renameProjectSchema = z.object({
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+});
+
+const trashProjectSchema = z.object({
+  projectId: z.string().min(1),
+  confirm: z.boolean(),
+});
+
+const deleteProjectSchema = z.object({
+  projectId: z.string().min(1),
+  confirm: z.boolean(),
+});
+
 const TOOL_DEFINITIONS = [
   {
     name: 'list_projects',
@@ -406,6 +435,73 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'rename_entity',
+    description: 'Rename a file, document, or folder by exact entity ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project ID or exact name (optional if OVERLEAF_DEFAULT_PROJECT is set).' },
+        entityId: { type: 'string', description: 'Exact Overleaf entity ID.' },
+        entityType: { type: 'string', enum: ['doc', 'file', 'folder'] },
+        name: { type: 'string', description: 'New exact name.' },
+      },
+      required: ['entityId', 'entityType', 'name'],
+    },
+  },
+  {
+    name: 'delete_entity',
+    description:
+      'Delete a file, document, or folder by exact entity ID. Use only when the user asks; confirm must be true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project ID or exact name (optional if OVERLEAF_DEFAULT_PROJECT is set).' },
+        entityId: { type: 'string', description: 'Exact Overleaf entity ID.' },
+        entityType: { type: 'string', enum: ['doc', 'file', 'folder'] },
+        confirm: { type: 'boolean', description: 'Must be true to perform deletion.' },
+      },
+      required: ['entityId', 'entityType', 'confirm'],
+    },
+  },
+  {
+    name: 'rename_project',
+    description: 'Rename a project by exact project ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Exact Overleaf project ID.' },
+        name: { type: 'string', description: 'New exact project name.' },
+      },
+      required: ['projectId', 'name'],
+    },
+  },
+  {
+    name: 'trash_project',
+    description:
+      'Move a project to Overleaf trash by exact project ID. Prefer this over permanent deletion. Use only when the user asks; confirm must be true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Exact Overleaf project ID.' },
+        confirm: { type: 'boolean', description: 'Must be true to move the project to trash.' },
+      },
+      required: ['projectId', 'confirm'],
+    },
+  },
+  {
+    name: 'delete_project',
+    description:
+      'Permanently delete a project by exact project ID. Use only when the user explicitly asks; confirm must be true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Exact Overleaf project ID.' },
+        confirm: { type: 'boolean', description: 'Must be true to permanently delete.' },
+      },
+      required: ['projectId', 'confirm'],
+    },
+  },
 ];
 
 function jsonTextResult(payload: unknown) {
@@ -494,6 +590,21 @@ export function createMcpServer(
 
         case 'set_project_settings':
           return jsonTextResult(await service.setProjectSettings(setProjectSettingsSchema.parse(args)));
+
+        case 'rename_entity':
+          return jsonTextResult(await service.renameEntity(renameEntitySchema.parse(args)));
+
+        case 'delete_entity':
+          return jsonTextResult(await service.deleteEntity(deleteEntitySchema.parse(args)));
+
+        case 'rename_project':
+          return jsonTextResult(await service.renameProject(renameProjectSchema.parse(args)));
+
+        case 'trash_project':
+          return jsonTextResult(await service.trashProject(trashProjectSchema.parse(args)));
+
+        case 'delete_project':
+          return jsonTextResult(await service.deleteProject(deleteProjectSchema.parse(args)));
 
         default:
           throw new Error(`Unknown tool: ${name}`);

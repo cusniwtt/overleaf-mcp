@@ -415,6 +415,18 @@ export class OverleafService {
     );
   }
 
+  private async resolveExactProjectId(projectId: string): Promise<ProjectSummary> {
+    const projects = await this.httpClient.listProjects();
+    const project = projects.find((candidate) => candidate.id === projectId);
+    if (!project) {
+      throw new OverleafMcpError(
+        `Project ID "${projectId}" was not found.`,
+        'PROJECT_NOT_FOUND'
+      );
+    }
+    return project;
+  }
+
   private async getProjectTree(
     projectRef?: string
   ): Promise<{ project: ProjectSummary; rootDocId?: string; compiler?: string; tree: FlattenedTree }> {
@@ -564,6 +576,102 @@ export class OverleafService {
       compiler: settings.compiler,
       rootDocPath: input.rootDocPath,
     };
+  }
+
+  private async resolveEntityId(
+    projectRef: string | undefined,
+    entityId: string,
+    entityType: 'doc' | 'file' | 'folder'
+  ): Promise<{ project: ProjectSummary; id: string }> {
+    const { project, tree } = await this.getProjectTree(projectRef);
+    if (entityType === 'folder') {
+      if ([...tree.foldersByPath.values()].includes(entityId)) {
+        return { project, id: entityId };
+      }
+    } else {
+      if (tree.entities.some((entity) => entity.id === entityId && entity.type === entityType)) {
+        return { project, id: entityId };
+      }
+    }
+    throw new OverleafMcpError(
+      `${entityType} entity ID "${entityId}" was not found in project.`,
+      'ENTITY_NOT_FOUND'
+    );
+  }
+
+  async renameEntity(input: {
+    project?: string;
+    entityId: string;
+    entityType: 'doc' | 'file' | 'folder';
+    name: string;
+  }): Promise<{ entityId: string; entityType: 'doc' | 'file' | 'folder'; name: string }> {
+    const name = input.name.trim();
+    if (!name) {
+      throw new OverleafMcpError('Entity name cannot be empty.', 'INVALID_NAME');
+    }
+    const { project } = await this.resolveEntityId(input.project, input.entityId, input.entityType);
+    await this.httpClient.renameEntity(project.id, input.entityType, input.entityId, name);
+    return { entityId: input.entityId, entityType: input.entityType, name };
+  }
+
+  async deleteEntity(input: {
+    project?: string;
+    entityId: string;
+    entityType: 'doc' | 'file' | 'folder';
+    confirm: boolean;
+  }): Promise<{ entityId: string; entityType: 'doc' | 'file' | 'folder'; deleted: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to delete this entity.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const { project } = await this.resolveEntityId(input.project, input.entityId, input.entityType);
+    await this.httpClient.deleteEntity(project.id, input.entityType, input.entityId);
+    return { entityId: input.entityId, entityType: input.entityType, deleted: true };
+  }
+
+  async renameProject(input: {
+    projectId: string;
+    name: string;
+  }): Promise<{ projectId: string; name: string }> {
+    const project = await this.resolveExactProjectId(input.projectId);
+    const name = input.name.trim();
+    if (!name) {
+      throw new OverleafMcpError('Project name cannot be empty.', 'INVALID_NAME');
+    }
+    await this.httpClient.renameProject(project.id, name);
+    return { projectId: project.id, name };
+  }
+
+  async trashProject(input: {
+    projectId: string;
+    confirm: boolean;
+  }): Promise<{ projectId: string; trashed: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to move this project to trash.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const project = await this.resolveExactProjectId(input.projectId);
+    await this.httpClient.trashProject(project.id);
+    return { projectId: project.id, trashed: true };
+  }
+
+  async deleteProject(input: {
+    projectId: string;
+    confirm: boolean;
+  }): Promise<{ projectId: string; deleted: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to permanently delete this project.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const project = await this.resolveExactProjectId(input.projectId);
+    await this.httpClient.deleteProject(project.id);
+    return { projectId: project.id, deleted: true };
   }
 
   async listFiles(input: { project?: string; extension?: string } = {}): Promise<{

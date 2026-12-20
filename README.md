@@ -91,6 +91,8 @@ Use `download_pdf` to compile a project and save the generated PDF. `localPath` 
 
 Use `set_project_settings` to persist a project compiler (`pdflatex`, `xelatex`, `lualatex`, or `latex`) and/or main `.tex` document. `status_summary` also reports the compiler when Overleaf exposes it in the project payload.
 
+Use `rename_entity`, `delete_entity`, `rename_project`, `trash_project`, and `delete_project` for project-management operations. Entity and project actions use exact IDs; delete tools require `confirm: true`. Prefer `trash_project` over permanent `delete_project`. These tools must only be used when the user explicitly requests deletion or renaming.
+
 ## Section Editing & Safety Notes
 
 - `get_section_content` returns the full section including its `\section{...}` heading line; `write_section` expects `newContent` to include that heading line.

@@ -402,6 +402,61 @@ export class OverleafHttpClient {
     });
   }
 
+  async renameEntity(
+    projectId: string,
+    entityType: 'doc' | 'file' | 'folder',
+    entityId: string,
+    name: string
+  ): Promise<void> {
+    await this.request(
+      `/project/${encodeURIComponent(projectId)}/${entityType}/${encodeURIComponent(entityId)}/rename`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({ name, source: 'overleaf-ce-mcp' }),
+      }
+    );
+  }
+
+  async deleteEntity(
+    projectId: string,
+    entityType: 'doc' | 'file' | 'folder',
+    entityId: string
+  ): Promise<void> {
+    await this.request(
+      `/project/${encodeURIComponent(projectId)}/${entityType}/${encodeURIComponent(entityId)}`,
+      { method: 'DELETE', headers: { accept: 'application/json' } }
+    );
+  }
+
+  async renameProject(projectId: string, name: string): Promise<void> {
+    await this.request(`/project/${encodeURIComponent(projectId)}/rename`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ newProjectName: name }),
+    });
+  }
+
+  async trashProject(projectId: string): Promise<void> {
+    await this.request(`/project/${encodeURIComponent(projectId)}/trash`, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    });
+  }
+
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request(`/Project/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+      headers: { accept: 'application/json' },
+    });
+  }
+
   async compileProject(
     projectId: string,
     options?: { rootDocId?: string; rootResourcePath?: string }
