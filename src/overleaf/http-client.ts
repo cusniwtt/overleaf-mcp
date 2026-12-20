@@ -434,4 +434,12 @@ export class OverleafHttpClient {
       logText,
     };
   }
+
+  async downloadCompileOutput(url: string): Promise<Uint8Array> {
+    const res = await this.request(url, {
+      method: 'GET',
+      headers: { accept: 'application/pdf, application/octet-stream' },
+    });
+    return new Uint8Array(await res.arrayBuffer());
+  }
 }

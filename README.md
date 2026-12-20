@@ -8,7 +8,7 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 - **Project creation:** `create_project`, `import_project_zip`
 - **Reading & LaTeX structure:** `read_file`, `get_sections`, `get_section_content` (brace-balanced heading parser, UTF-8/Thai safe)
 - **Live OT editing & file management:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`, `upload_file`
-- **Remote compile check:** `compile_project` (returns status plus `.log` error diagnostics)
+- **Remote compile and PDF download:** `compile_project` (status, concise LaTeX errors/warnings, and log excerpt), `download_pdf`
 
 ## Build
 
@@ -85,6 +85,8 @@ Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follo
 Without `OVERLEAF_IMPORT_DIR`, direct paths under `/etc`, `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/overleaf-mcp`, any `.git` directory, and `OVERLEAF_PASSWORD_FILE` are blocked. Hidden filenames are blocked; benign hidden parent directories (such as `.gemini`) remain allowed. These guards apply to resolved paths, so symlinks cannot bypass them.
 
 Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a permitted source file and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. Existing project paths are not overwritten.
+
+Use `download_pdf` to compile a project and save the generated PDF. `localPath` must be absolute and end in `.pdf`; existing files are preserved unless `overwrite: true` is set. The destination follows the same import-directory jail or sensitive-path guards used for direct uploads.
 
 ## Section Editing & Safety Notes
 

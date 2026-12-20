@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
-import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, open, realpath, writeFile as writeLocalFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { OverleafMcpError } from '../errors.js';
 import {
@@ -67,7 +67,8 @@ async function assertSafeDirectPath(
   inputPath: string,
   resolvedPath: string,
   passwordFile: string | undefined,
-  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP',
+  checkHiddenBasename = true
 ): Promise<void> {
   const sensitiveDirectories = [
     '/etc',
@@ -103,9 +104,71 @@ async function assertSafeDirectPath(
     throw new OverleafMcpError('Files in sensitive locations cannot be uploaded.', errorCode);
   }
 
-  if (basename(inputPath).startsWith('.') || basename(resolvedPath).startsWith('.')) {
+  if (
+    checkHiddenBasename &&
+    (basename(inputPath).startsWith('.') || basename(resolvedPath).startsWith('.'))
+  ) {
     throw new OverleafMcpError('Hidden filenames cannot be uploaded.', errorCode);
   }
+}
+
+async function preparePdfDestination(
+  localPath: string,
+  importDir: string | undefined,
+  passwordFile: string | undefined,
+  overwrite: boolean
+): Promise<{ resolvedPath: string; existed: boolean }> {
+  if (!isAbsolute(localPath)) {
+    throw new OverleafMcpError(
+      'Absolute localPath is required for PDF downloads.',
+      'INVALID_FILE'
+    );
+  }
+  if (extname(localPath).toLowerCase() !== '.pdf') {
+    throw new OverleafMcpError('localPath must end in .pdf.', 'INVALID_FILE');
+  }
+
+  const destination = resolve(localPath);
+  if (basename(destination).startsWith('.')) {
+    throw new OverleafMcpError('Hidden PDF filenames cannot be written.', 'INVALID_FILE');
+  }
+
+  let existed = false;
+  let resolvedDestination = destination;
+  try {
+    await lstat(destination);
+    existed = true;
+    resolvedDestination = await realpath(destination);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') throw err;
+  }
+
+  if (existed && !overwrite) {
+    throw new OverleafMcpError(
+      `PDF destination "${destination}" already exists. Pass overwrite: true to replace it.`,
+      'FILE_EXISTS'
+    );
+  }
+
+  const parent = resolvedDestination === destination ? dirname(destination) : dirname(resolvedDestination);
+  const resolvedParent = await realpath(parent).catch(() => undefined);
+  if (!resolvedParent) {
+    throw new OverleafMcpError(
+      `PDF destination parent directory "${parent}" does not exist.`,
+      'INVALID_FILE'
+    );
+  }
+
+  if (importDir) {
+    const configuredDir = await realpath(resolve(importDir));
+    requireInsideImportDir(configuredDir, resolvedParent, 'INVALID_FILE');
+  } else {
+    await assertSafeDirectPath(destination, resolvedDestination, passwordFile, 'INVALID_FILE');
+    await assertSafeDirectPath(destination, resolvedParent, passwordFile, 'INVALID_FILE', false);
+  }
+
+  return { resolvedPath: resolvedDestination, existed };
 }
 
 async function readImportFile(
@@ -247,6 +310,33 @@ function extractLatexErrors(logText: string | undefined): {
       ? logText.slice(logText.length - maxExcerptChars)
       : logText;
   return { errors, logExcerpt };
+}
+
+function extractLatexWarnings(logText: string | undefined): string[] {
+  if (!logText) return [];
+  const warnings: string[] = [];
+  for (const line of logText.split(/\r?\n/)) {
+    const warning = line.trim();
+    if (
+      warning.startsWith('Overfull \\hbox') ||
+      warning.startsWith('Overfull \\vbox') ||
+      warning.startsWith('Underfull \\hbox') ||
+      warning.startsWith('Underfull \\vbox') ||
+      /Character.*|Missing character/.test(warning) ||
+      /LaTeX Warning: (Reference|Citation|Label)/.test(warning) ||
+      /Package .* Warning:/.test(warning)
+    ) {
+      if (!warnings.includes(warning)) warnings.push(warning);
+      if (warnings.length >= 20) break;
+    }
+  }
+  return warnings;
+}
+
+function countPdfPages(bytes: Uint8Array): number | undefined {
+  const text = new TextDecoder('latin1').decode(bytes);
+  const pages = text.match(/\/Type\s*\/Page\b/g);
+  return pages?.length ? pages.length : undefined;
 }
 
 /**
@@ -670,7 +760,7 @@ export class OverleafService {
   async compileProject(input: {
     project?: string;
     rootDocPath?: string;
-  } = {}): Promise<{ status: string; errors: string[]; logExcerpt: string }> {
+  } = {}): Promise<{ status: string; errors: string[]; warnings: string[]; logExcerpt: string }> {
     const project = await this.resolveProject(input.project);
     let rootDocId: string | undefined;
     let rootResourcePath: string | undefined;
@@ -694,10 +784,69 @@ export class OverleafService {
       rootResourcePath,
     });
     const { errors, logExcerpt } = extractLatexErrors(compiled.logText);
+    const warnings = extractLatexWarnings(compiled.logText);
     return {
       status: compiled.status,
       errors,
+      warnings,
       logExcerpt,
+    };
+  }
+
+  async downloadPdf(input: {
+    project?: string;
+    rootDocPath?: string;
+    localPath: string;
+    overwrite?: boolean;
+  }): Promise<{ localPath: string; size: number; pages?: number; status: string }> {
+    const destination = await preparePdfDestination(
+      input.localPath,
+      this.importDir,
+      this.passwordFile,
+      input.overwrite === true
+    );
+
+    const project = await this.resolveProject(input.project);
+    let rootDocId: string | undefined;
+    let rootResourcePath: string | undefined;
+
+    if (input.rootDocPath) {
+      const payload = await this.realtimeClient.joinProject(project.id);
+      const tree = flattenProjectTree(payload.rootFolder);
+      const entity = resolveEntityPath(tree.entities, input.rootDocPath);
+      if (entity.type !== 'doc') {
+        throw new OverleafMcpError(
+          `rootDocPath "${entity.path}" is not a text document.`,
+          'INVALID_ROOT_DOC'
+        );
+      }
+      rootDocId = entity.id;
+      rootResourcePath = entity.path;
+    }
+
+    const compiled = await this.httpClient.compileProject(project.id, {
+      rootDocId,
+      rootResourcePath,
+    });
+    const pdf = compiled.outputFiles.find(
+      (file) => file.type === 'pdf' || file.path.toLowerCase().endsWith('.pdf')
+    );
+    if (!pdf?.url) {
+      throw new OverleafMcpError(
+        `Overleaf compile did not produce a downloadable PDF (status: ${compiled.status}).`,
+        'PDF_NOT_FOUND'
+      );
+    }
+
+    const bytes = await this.httpClient.downloadCompileOutput(pdf.url);
+    await mkdir(dirname(destination.resolvedPath), { recursive: true });
+    await writeLocalFile(destination.resolvedPath, bytes);
+
+    return {
+      localPath: destination.resolvedPath,
+      size: bytes.byteLength,
+      pages: countPdfPages(bytes),
+      status: compiled.status,
     };
   }
 }

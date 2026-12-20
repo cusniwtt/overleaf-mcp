@@ -79,6 +79,13 @@ const compileProjectSchema = z.object({
   rootDocPath: z.string().min(1).optional(),
 });
 
+const downloadPdfSchema = z.object({
+  project: projectArg,
+  rootDocPath: z.string().min(1).optional(),
+  localPath: z.string().min(1),
+  overwrite: z.boolean().optional(),
+});
+
 const TOOL_DEFINITIONS = [
   {
     name: 'list_projects',
@@ -328,7 +335,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'compile_project',
-    description: 'Trigger a remote LaTeX compile in Overleaf CE and return compile status plus log diagnostics.',
+    description: 'Trigger a remote LaTeX compile and return status, concise errors/warnings, and a log excerpt.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -341,6 +348,33 @@ const TOOL_DEFINITIONS = [
           description: 'Optional project-relative path to the root .tex document to compile.',
         },
       },
+    },
+  },
+  {
+    name: 'download_pdf',
+    description:
+      'Compile an Overleaf project and save the generated PDF to a local absolute .pdf path. Refuses to overwrite unless overwrite: true and applies source/output security guards.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: 'Project ID or exact name (optional if OVERLEAF_DEFAULT_PROJECT is set).',
+        },
+        rootDocPath: {
+          type: 'string',
+          description: 'Optional project-relative path to the root .tex document.',
+        },
+        localPath: {
+          type: 'string',
+          description: 'Absolute local destination ending in .pdf.',
+        },
+        overwrite: {
+          type: 'boolean',
+          description: 'Set true to replace an existing PDF at localPath.',
+        },
+      },
+      required: ['localPath'],
     },
   },
 ];
@@ -425,6 +459,9 @@ export function createMcpServer(
 
         case 'compile_project':
           return jsonTextResult(await service.compileProject(compileProjectSchema.parse(args)));
+
+        case 'download_pdf':
+          return jsonTextResult(await service.downloadPdf(downloadPdfSchema.parse(args)));
 
         default:
           throw new Error(`Unknown tool: ${name}`);

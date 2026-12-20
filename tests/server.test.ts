@@ -47,13 +47,20 @@ function makeMockService(): OverleafService {
     compileProject: vi.fn(async () => ({
       status: 'success',
       errors: [],
+      warnings: [],
       logExcerpt: 'Output written on output.pdf',
+    })),
+    downloadPdf: vi.fn(async () => ({
+      localPath: '/tmp/report.pdf',
+      size: 1234,
+      pages: 2,
+      status: 'success',
     })),
   } as unknown as OverleafService;
 }
 
 describe('MCP server', () => {
-  it('lists all 13 tools and delegates validated tool calls', async () => {
+  it('lists all 14 tools and delegates validated tool calls', async () => {
     const service = makeMockService();
     const server = createMcpServer(service, ['my-secret-pw']);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -77,6 +84,7 @@ describe('MCP server', () => {
       'create_file',
       'upload_file',
       'compile_project',
+      'download_pdf',
     ]);
 
     const readRes = await client.callTool({
@@ -141,6 +149,18 @@ describe('MCP server', () => {
     expect(service.compileProject).toHaveBeenCalledWith({
       project: undefined,
       rootDocPath: 'main.tex',
+    });
+
+    const downloadRes = await client.callTool({
+      name: 'download_pdf',
+      arguments: { localPath: '/tmp/report.pdf', overwrite: false },
+    });
+    expect(downloadRes.isError).not.toBe(true);
+    expect(service.downloadPdf).toHaveBeenCalledWith({
+      localPath: '/tmp/report.pdf',
+      project: undefined,
+      rootDocPath: undefined,
+      overwrite: false,
     });
 
     await client.close();

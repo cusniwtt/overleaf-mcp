@@ -275,6 +275,34 @@ describe('OverleafHttpClient', () => {
     expect(await file.text()).toBe('image bytes');
   });
 
+  it('downloads compiled output bytes through the authenticated HTTP client', async () => {
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/login') && method === 'GET') {
+        return new Response('<input name="_csrf" value="login-csrf">', {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid1; Path=/' }),
+        });
+      }
+      if (url.endsWith('/login') && method === 'POST') {
+        return Response.json({ redir: '/project' }, {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid2; Path=/' }),
+        });
+      }
+      if (url.endsWith('/project') && method === 'GET') {
+        return new Response('<meta name="ol-csrfToken" content="session-csrf">');
+      }
+      if (url.endsWith('/project/p1/build/output/output.pdf') && method === 'GET') {
+        return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+      }
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+
+    const client = new OverleafHttpClient(baseConfig, fakeFetch);
+    const bytes = await client.downloadCompileOutput('/project/p1/build/output/output.pdf');
+    expect(Array.from(bytes)).toEqual([37, 80, 68, 70]);
+  });
+
   it('deduplicates concurrent 401 re-authentication without wiping the fresh session', async () => {
     let loginPosts = 0;
     let sessionGen = 1;

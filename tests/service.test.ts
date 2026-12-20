@@ -66,9 +66,14 @@ function makeFixture() {
     })),
     compileProject: vi.fn(async () => ({
       status: 'failure',
-      outputFiles: [],
-      logText: 'line 1\nline 2\n! Undefined control sequence.\nl.12 \\badcmd\nmore log',
+      outputFiles: [
+        { type: 'pdf', path: 'output.pdf', url: '/project/p1/build/output/output.pdf' },
+      ],
+      logText: 'line 1\nOverfull \\hbox (10pt too wide)\nline 2\n! Undefined control sequence.\nl.12 \\badcmd\nLaTeX Warning: Reference `fig:x\' undefined.\nmore log',
     })),
+    downloadCompileOutput: vi.fn(async () => new Uint8Array([
+      ...Buffer.from('%PDF-1.4\n/Type /Page\n/Type /Page\n%%EOF'),
+    ])),
   } as unknown as OverleafHttpClient;
 
   const realtimeClient = {
@@ -501,7 +506,53 @@ describe('OverleafService', () => {
     });
     expect(res.status).toBe('failure');
     expect(res.errors[0]).toContain('! Undefined control sequence.');
+    expect(res.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('Overfull'),
+      expect.stringContaining('Reference'),
+    ]));
     expect(res.logExcerpt).toContain('! Undefined control sequence.');
+  });
+
+  it('downloads a compiled PDF and reports size and page count', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-pdf-'));
+    const destination = join(root, 'report.pdf');
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+      const res = await svc.downloadPdf({
+        localPath: destination,
+        rootDocPath: 'main.tex',
+      });
+      expect(httpClient.downloadCompileOutput).toHaveBeenCalledWith(
+        '/project/p1/build/output/output.pdf'
+      );
+      expect(res.localPath).toBe(destination);
+      expect(res.size).toBeGreaterThan(0);
+      expect(res.pages).toBe(2);
+      expect(res.status).toBe('failure');
+      await expect(svc.downloadPdf({ localPath: destination })).rejects.toThrow(/already exists/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects relative, non-PDF, hidden, and overwrite-disabled PDF destinations', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-pdf-'));
+    const existing = join(root, 'existing.pdf');
+    await writeFile(existing, Buffer.from('old'));
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+      await expect(svc.downloadPdf({ localPath: 'report.pdf' })).rejects.toThrow(/Absolute/);
+      await expect(svc.downloadPdf({ localPath: join(root, 'report.txt') })).rejects.toThrow(/\.pdf/);
+      await expect(svc.downloadPdf({ localPath: join(root, '.hidden.pdf') })).rejects.toThrow(/Hidden/);
+      await expect(svc.downloadPdf({ localPath: existing })).rejects.toThrow(/already exists/);
+
+      const replaced = await svc.downloadPdf({ localPath: existing, overwrite: true });
+      expect(replaced.size).toBeGreaterThan(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('serializes concurrent writeFile calls on the same document', async () => {
