@@ -8,7 +8,8 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 - **Project creation:** `create_project`, `import_project_zip`
 - **Reading & LaTeX structure:** `read_file`, `get_sections`, `get_section_content` (brace-balanced heading parser, UTF-8/Thai safe)
 - **Live OT editing & file management:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`, `upload_file`
-- **Remote compile check:** `compile_project` (returns status plus `.log` error diagnostics)
+- **Remote compile and PDF download:** `compile_project` (status, concise LaTeX errors/warnings, and log excerpt), `download_pdf`
+- **Compiler and main document:** `set_project_settings`, plus compiler in `status_summary`
 
 ## Build
 
@@ -80,11 +81,17 @@ Add to your OpenCode config (`~/.config/opencode/opencode.json` or project `open
 
 Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follow-up tools such as `create_file`, `write_file`, and `compile_project`. Neither tool modifies the default project or compiles automatically.
 
-`OVERLEAF_IMPORT_DIR` is optional. When set, ZIP and file source paths must resolve inside that directory; relative paths are based there. When unset, use absolute paths. The MCP resolves symlinks before validation and only reads nonempty regular files up to 50 MiB. ZIP imports require `.zip`. In direct-path mode (no import directory), file uploads allow `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`, `.svg`, `.eps`, `.bib`, `.tex`, `.sty`, `.cls`, `.bst`, `.csv`, `.tsv`, `.txt`, or `.md`.
+`OVERLEAF_IMPORT_DIR` is optional. When set, ZIP and file source paths must resolve inside that directory; relative paths are based there. When unset, use absolute paths. The MCP resolves symlinks before validation and only reads nonempty regular files up to 50 MiB. ZIP imports require `.zip`. In direct-path mode (no import directory), file uploads allow `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`, `.svg`, `.eps`, `.ttf`, `.otf`, `.bib`, `.tex`, `.sty`, `.cls`, `.bst`, `.csv`, `.tsv`, `.txt`, or `.md`.
 
 Without `OVERLEAF_IMPORT_DIR`, direct paths under `/etc`, `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/overleaf-mcp`, any `.git` directory, and `OVERLEAF_PASSWORD_FILE` are blocked. Hidden filenames are blocked; benign hidden parent directories (such as `.gemini`) remain allowed. These guards apply to resolved paths, so symlinks cannot bypass them.
 
 Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a permitted source file and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. Existing project paths are not overwritten.
+
+Use `download_pdf` to compile a project and save the generated PDF. `localPath` must be absolute and end in `.pdf`; existing files are preserved unless `overwrite: true` is set. The destination follows the same import-directory jail or sensitive-path guards used for direct uploads.
+
+Use `set_project_settings` to persist a project compiler (`pdflatex`, `xelatex`, `lualatex`, or `latex`) and/or main `.tex` document. `status_summary` also reports the compiler when Overleaf exposes it in the project payload.
+
+Use `rename_entity`, `delete_entity`, `rename_project`, `trash_project`, and `delete_project` for project-management operations. Entity and project actions use exact IDs; delete tools require `confirm: true`. Prefer `trash_project` over permanent `delete_project`. These tools must only be used when the user explicitly requests deletion or renaming.
 
 ## Section Editing & Safety Notes
 

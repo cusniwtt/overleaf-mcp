@@ -187,6 +187,14 @@ describe('OverleafHttpClient', () => {
         csrfSeen.push(h.get('x-csrf-token') ?? '');
         return new Response(JSON.stringify({ _id: 'd1', name: 'intro.tex' }), { status: 200 });
       }
+      if (url.endsWith('/project/p1/settings') && method === 'POST') {
+        csrfSeen.push(h.get('x-csrf-token') ?? '');
+        expect(JSON.parse(String(init?.body ?? '{}'))).toEqual({
+          compiler: 'xelatex',
+          rootDocId: 'd1',
+        });
+        return new Response(null, { status: 204 });
+      }
       if (url.endsWith('/project/p1/compile') && method === 'POST') {
         csrfSeen.push(h.get('x-csrf-token') ?? '');
         const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -218,10 +226,19 @@ describe('OverleafHttpClient', () => {
       rootDocId: doc._id,
       rootResourcePath: 'sections/intro.tex',
     });
+    await client.setProjectSettings('p1', {
+      compiler: 'xelatex',
+      rootDocId: doc._id,
+    });
 
     expect(folder).toEqual({ _id: 'f1', name: 'sections' });
     expect(doc).toEqual({ _id: 'd1', name: 'intro.tex' });
-    expect(csrfSeen).toEqual(['csrf-session', 'csrf-session', 'csrf-session']);
+    expect(csrfSeen).toEqual([
+      'csrf-session',
+      'csrf-session',
+      'csrf-session',
+      'csrf-session',
+    ]);
     expect(compiled.status).toBe('failure');
     expect(compiled.logText).toContain('! Undefined control sequence.');
   });
@@ -273,6 +290,78 @@ describe('OverleafHttpClient', () => {
     const file = uploadRequest?.body.get('qqfile') as File;
     expect(file.name).toBe('figure.png');
     expect(await file.text()).toBe('image bytes');
+  });
+
+  it('renames and deletes entities and projects through the authenticated HTTP client', async () => {
+    const calls: string[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/login') && method === 'GET') {
+        return new Response('<input name="_csrf" value="login-csrf">', {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid1; Path=/' }),
+        });
+      }
+      if (url.endsWith('/login') && method === 'POST') {
+        return Response.json({ redir: '/project' }, {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid2; Path=/' }),
+        });
+      }
+      if (url.endsWith('/project') && method === 'GET') {
+        return new Response('<meta name="ol-csrfToken" content="session-csrf">');
+      }
+      calls.push(`${method} ${url}`);
+      if (url.includes('/rename') || url.includes('/trash') || url.endsWith('/project/p1') || url.endsWith('/Project/p1')) {
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+
+    const client = new OverleafHttpClient(baseConfig, fakeFetch);
+    await client.renameEntity('p1', 'doc', 'd1', 'renamed.tex');
+    await client.deleteEntity('p1', 'file', 'f1');
+    await client.renameProject('p1', 'Renamed');
+    await client.trashProject('p1');
+    await client.deleteProject('p1');
+
+    expect(calls).toEqual(expect.arrayContaining([
+      'POST http://localhost:12980/project/p1/doc/d1/rename',
+      'DELETE http://localhost:12980/project/p1/file/f1',
+      'POST http://localhost:12980/project/p1/rename',
+      'POST http://localhost:12980/project/p1/trash',
+      'DELETE http://localhost:12980/Project/p1',
+    ]));
+  });
+
+  it('downloads compiled output bytes through the authenticated HTTP client', async () => {
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/login') && method === 'GET') {
+        return new Response('<input name="_csrf" value="login-csrf">', {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid1; Path=/' }),
+        });
+      }
+      if (url.endsWith('/login') && method === 'POST') {
+        return Response.json({ redir: '/project' }, {
+          headers: makeHeaders({ 'set-cookie': 'overleaf.sid=sid2; Path=/' }),
+        });
+      }
+      if (url.endsWith('/project') && method === 'GET') {
+        return new Response('<meta name="ol-csrfToken" content="session-csrf">');
+      }
+      if (url.endsWith('/project/p1/build/output/output.pdf') && method === 'GET') {
+        return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+      }
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+
+    const client = new OverleafHttpClient(baseConfig, fakeFetch);
+    const bytes = await client.downloadCompileOutput('/project/p1/build/output/output.pdf');
+    expect(Array.from(bytes)).toEqual([37, 80, 68, 70]);
   });
 
   it('deduplicates concurrent 401 re-authentication without wiping the fresh session', async () => {

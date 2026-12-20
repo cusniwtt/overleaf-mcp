@@ -21,6 +21,7 @@ function makeFixture() {
     _id: 'p1',
     name: 'Paper One',
     rootDoc_id: 'd-main',
+    compiler: 'xelatex',
     rootFolder: [
       {
         _id: 'root-1',
@@ -61,14 +62,25 @@ function makeFixture() {
       createdDocs.push({ name, parent });
       return { _id: `doc-${name}`, name };
     }),
+    setProjectSettings: vi.fn(async () => {}),
+    renameEntity: vi.fn(async () => {}),
+    deleteEntity: vi.fn(async () => {}),
+    renameProject: vi.fn(async () => {}),
+    trashProject: vi.fn(async () => {}),
+    deleteProject: vi.fn(async () => {}),
     uploadFile: vi.fn(async (_pid: string, _folderId: string, name: string, _file: Blob) => ({
       _id: `file-${name}`,
     })),
     compileProject: vi.fn(async () => ({
       status: 'failure',
-      outputFiles: [],
-      logText: 'line 1\nline 2\n! Undefined control sequence.\nl.12 \\badcmd\nmore log',
+      outputFiles: [
+        { type: 'pdf', path: 'output.pdf', url: '/project/p1/build/output/output.pdf' },
+      ],
+      logText: 'line 1\nOverfull \\hbox (10pt too wide)\nline 2\n! Undefined control sequence.\nl.12 \\badcmd\nLaTeX Warning: Reference `fig:x\' undefined.\nmore log',
     })),
+    downloadCompileOutput: vi.fn(async () => new Uint8Array([
+      ...Buffer.from('%PDF-1.4\n/Type /Page\n/Type /Page\n%%EOF'),
+    ])),
   } as unknown as OverleafHttpClient;
 
   const realtimeClient = {
@@ -157,6 +169,65 @@ describe('OverleafService', () => {
     });
     const byDefault = await svcWithDefault.listFiles();
     expect(byDefault.projectId).toBe('p1');
+  });
+
+  it('returns and updates project compiler and main document', async () => {
+    const { httpClient, realtimeClient } = makeFixture();
+    const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+
+    const status = await svc.statusSummary();
+    expect(status.compiler).toBe('xelatex');
+
+    const result = await svc.setProjectSettings({
+      compiler: 'lualatex',
+      rootDocPath: 'sections/intro.tex',
+    });
+    expect(httpClient.setProjectSettings).toHaveBeenCalledWith('p1', {
+      compiler: 'lualatex',
+      rootDocId: 'd-intro',
+    });
+    expect(result).toEqual({
+      projectId: 'p1',
+      compiler: 'lualatex',
+      rootDocPath: 'sections/intro.tex',
+    });
+  });
+
+  it('renames entities and guards delete and project trash operations', async () => {
+    const { httpClient, realtimeClient } = makeFixture();
+    const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+
+    await expect(
+      svc.renameEntity({ project: 'p1', entityId: 'd-main', entityType: 'doc', name: 'report.tex' })
+    ).resolves.toEqual({ entityId: 'd-main', entityType: 'doc', name: 'report.tex' });
+    expect(httpClient.renameEntity).toHaveBeenCalledWith('p1', 'doc', 'd-main', 'report.tex');
+
+    await expect(
+      svc.deleteEntity({ project: 'p1', entityId: 'f-img', entityType: 'file', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.deleteEntity({ project: 'p1', entityId: 'f-img', entityType: 'file', confirm: true })
+    ).resolves.toEqual({ entityId: 'f-img', entityType: 'file', deleted: true });
+    expect(httpClient.deleteEntity).toHaveBeenCalledWith('p1', 'file', 'f-img');
+
+    await expect(
+      svc.renameProject({ projectId: 'p1', name: 'Renamed Paper' })
+    ).resolves.toEqual({ projectId: 'p1', name: 'Renamed Paper' });
+
+    await expect(
+      svc.trashProject({ projectId: 'p1', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.trashProject({ projectId: 'p1', confirm: true })
+    ).resolves.toEqual({ projectId: 'p1', trashed: true });
+
+    await expect(
+      svc.deleteProject({ projectId: 'p1', confirm: false })
+    ).rejects.toThrow(/confirm: true/);
+    await expect(
+      svc.deleteProject({ projectId: 'p1', confirm: true })
+    ).resolves.toEqual({ projectId: 'p1', deleted: true });
+    expect(httpClient.deleteProject).toHaveBeenCalledWith('p1');
   });
 
   it('rejects binary file entities on readFile', async () => {
@@ -312,13 +383,34 @@ describe('OverleafService', () => {
         localPath: imagePath,
         filePath: 'images/figure.png',
       });
-
       expect(result.filePath).toBe('images/figure.png');
       expect(httpClient.uploadFile).toHaveBeenCalledOnce();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.each(['font.ttf', 'font.otf'])(
+    'accepts direct upload of %s',
+    async (filename) => {
+      const root = await mkdtemp(join(tmpdir(), 'overleaf-font-'));
+      const fontPath = join(root, filename);
+      await writeFile(fontPath, Buffer.from('font data'));
+
+      try {
+        const { httpClient, realtimeClient } = makeFixture();
+        const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+        const result = await svc.uploadFile({
+          localPath: fontPath,
+          filePath: `fonts/${filename}`,
+        });
+        expect(result.filePath).toBe(`fonts/${filename}`);
+        expect(httpClient.uploadFile).toHaveBeenCalledOnce();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('requires absolute upload and ZIP paths when OVERLEAF_IMPORT_DIR is unset', async () => {
     const { httpClient, realtimeClient } = makeFixture();
@@ -501,7 +593,53 @@ describe('OverleafService', () => {
     });
     expect(res.status).toBe('failure');
     expect(res.errors[0]).toContain('! Undefined control sequence.');
+    expect(res.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('Overfull'),
+      expect.stringContaining('Reference'),
+    ]));
     expect(res.logExcerpt).toContain('! Undefined control sequence.');
+  });
+
+  it('downloads a compiled PDF and reports size and page count', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-pdf-'));
+    const destination = join(root, 'report.pdf');
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+      const res = await svc.downloadPdf({
+        localPath: destination,
+        rootDocPath: 'main.tex',
+      });
+      expect(httpClient.downloadCompileOutput).toHaveBeenCalledWith(
+        '/project/p1/build/output/output.pdf'
+      );
+      expect(res.localPath).toBe(destination);
+      expect(res.size).toBeGreaterThan(0);
+      expect(res.pages).toBe(2);
+      expect(res.status).toBe('failure');
+      await expect(svc.downloadPdf({ localPath: destination })).rejects.toThrow(/already exists/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects relative, non-PDF, hidden, and overwrite-disabled PDF destinations', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'overleaf-pdf-'));
+    const existing = join(root, 'existing.pdf');
+    await writeFile(existing, Buffer.from('old'));
+    try {
+      const { httpClient, realtimeClient } = makeFixture();
+      const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+      await expect(svc.downloadPdf({ localPath: 'report.pdf' })).rejects.toThrow(/Absolute/);
+      await expect(svc.downloadPdf({ localPath: join(root, 'report.txt') })).rejects.toThrow(/\.pdf/);
+      await expect(svc.downloadPdf({ localPath: join(root, '.hidden.pdf') })).rejects.toThrow(/Hidden/);
+      await expect(svc.downloadPdf({ localPath: existing })).rejects.toThrow(/already exists/);
+
+      const replaced = await svc.downloadPdf({ localPath: existing, overwrite: true });
+      expect(replaced.size).toBeGreaterThan(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('serializes concurrent writeFile calls on the same document', async () => {

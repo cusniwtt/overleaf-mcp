@@ -27,6 +27,7 @@ export interface OverleafProjectPayload {
   _id: string;
   name: string;
   rootDoc_id?: string;
+  compiler?: string;
   rootFolder: OverleafFolderNode[];
 }
 

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
-import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, open, realpath, writeFile as writeLocalFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { OverleafMcpError } from '../errors.js';
 import {
@@ -29,7 +29,7 @@ export interface OverleafServiceOptions {
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const UPLOAD_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.svg', '.eps',
-  '.bib', '.tex', '.sty', '.cls', '.bst', '.csv', '.tsv', '.txt', '.md',
+  '.ttf', '.otf', '.bib', '.tex', '.sty', '.cls', '.bst', '.csv', '.tsv', '.txt', '.md',
 ]);
 
 function requireInsideImportDir(
@@ -67,7 +67,8 @@ async function assertSafeDirectPath(
   inputPath: string,
   resolvedPath: string,
   passwordFile: string | undefined,
-  errorCode: 'INVALID_FILE' | 'INVALID_ZIP'
+  errorCode: 'INVALID_FILE' | 'INVALID_ZIP',
+  checkHiddenBasename = true
 ): Promise<void> {
   const sensitiveDirectories = [
     '/etc',
@@ -103,9 +104,71 @@ async function assertSafeDirectPath(
     throw new OverleafMcpError('Files in sensitive locations cannot be uploaded.', errorCode);
   }
 
-  if (basename(inputPath).startsWith('.') || basename(resolvedPath).startsWith('.')) {
+  if (
+    checkHiddenBasename &&
+    (basename(inputPath).startsWith('.') || basename(resolvedPath).startsWith('.'))
+  ) {
     throw new OverleafMcpError('Hidden filenames cannot be uploaded.', errorCode);
   }
+}
+
+async function preparePdfDestination(
+  localPath: string,
+  importDir: string | undefined,
+  passwordFile: string | undefined,
+  overwrite: boolean
+): Promise<{ resolvedPath: string; existed: boolean }> {
+  if (!isAbsolute(localPath)) {
+    throw new OverleafMcpError(
+      'Absolute localPath is required for PDF downloads.',
+      'INVALID_FILE'
+    );
+  }
+  if (extname(localPath).toLowerCase() !== '.pdf') {
+    throw new OverleafMcpError('localPath must end in .pdf.', 'INVALID_FILE');
+  }
+
+  const destination = resolve(localPath);
+  if (basename(destination).startsWith('.')) {
+    throw new OverleafMcpError('Hidden PDF filenames cannot be written.', 'INVALID_FILE');
+  }
+
+  let existed = false;
+  let resolvedDestination = destination;
+  try {
+    await lstat(destination);
+    existed = true;
+    resolvedDestination = await realpath(destination);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') throw err;
+  }
+
+  if (existed && !overwrite) {
+    throw new OverleafMcpError(
+      `PDF destination "${destination}" already exists. Pass overwrite: true to replace it.`,
+      'FILE_EXISTS'
+    );
+  }
+
+  const parent = resolvedDestination === destination ? dirname(destination) : dirname(resolvedDestination);
+  const resolvedParent = await realpath(parent).catch(() => undefined);
+  if (!resolvedParent) {
+    throw new OverleafMcpError(
+      `PDF destination parent directory "${parent}" does not exist.`,
+      'INVALID_FILE'
+    );
+  }
+
+  if (importDir) {
+    const configuredDir = await realpath(resolve(importDir));
+    requireInsideImportDir(configuredDir, resolvedParent, 'INVALID_FILE');
+  } else {
+    await assertSafeDirectPath(destination, resolvedDestination, passwordFile, 'INVALID_FILE');
+    await assertSafeDirectPath(destination, resolvedParent, passwordFile, 'INVALID_FILE', false);
+  }
+
+  return { resolvedPath: resolvedDestination, existed };
 }
 
 async function readImportFile(
@@ -208,6 +271,8 @@ function contentTypeForPath(filePath: string): string {
     '.tif': 'image/tiff',
     '.tiff': 'image/tiff',
     '.webp': 'image/webp',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
   };
   return types[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
@@ -247,6 +312,33 @@ function extractLatexErrors(logText: string | undefined): {
       ? logText.slice(logText.length - maxExcerptChars)
       : logText;
   return { errors, logExcerpt };
+}
+
+function extractLatexWarnings(logText: string | undefined): string[] {
+  if (!logText) return [];
+  const warnings: string[] = [];
+  for (const line of logText.split(/\r?\n/)) {
+    const warning = line.trim();
+    if (
+      warning.startsWith('Overfull \\hbox') ||
+      warning.startsWith('Overfull \\vbox') ||
+      warning.startsWith('Underfull \\hbox') ||
+      warning.startsWith('Underfull \\vbox') ||
+      /Character.*|Missing character/.test(warning) ||
+      /LaTeX Warning: (Reference|Citation|Label)/.test(warning) ||
+      /Package .* Warning:/.test(warning)
+    ) {
+      if (!warnings.includes(warning)) warnings.push(warning);
+      if (warnings.length >= 20) break;
+    }
+  }
+  return warnings;
+}
+
+function countPdfPages(bytes: Uint8Array): number | undefined {
+  const text = new TextDecoder('latin1').decode(bytes);
+  const pages = text.match(/\/Type\s*\/Page\b/g);
+  return pages?.length ? pages.length : undefined;
 }
 
 /**
@@ -325,15 +417,28 @@ export class OverleafService {
     );
   }
 
+  private async resolveExactProjectId(projectId: string): Promise<ProjectSummary> {
+    const projects = await this.httpClient.listProjects();
+    const project = projects.find((candidate) => candidate.id === projectId);
+    if (!project) {
+      throw new OverleafMcpError(
+        `Project ID "${projectId}" was not found.`,
+        'PROJECT_NOT_FOUND'
+      );
+    }
+    return project;
+  }
+
   private async getProjectTree(
     projectRef?: string
-  ): Promise<{ project: ProjectSummary; rootDocId?: string; tree: FlattenedTree }> {
+  ): Promise<{ project: ProjectSummary; rootDocId?: string; compiler?: string; tree: FlattenedTree }> {
     const project = await this.resolveProject(projectRef);
     const payload = await this.realtimeClient.joinProject(project.id);
     const tree = flattenProjectTree(payload.rootFolder);
     return {
       project,
       rootDocId: payload.rootDoc_id,
+      compiler: payload.compiler,
       tree,
     };
   }
@@ -438,6 +543,139 @@ export class OverleafService {
     });
   }
 
+  async setProjectSettings(input: {
+    project?: string;
+    compiler?: 'pdflatex' | 'xelatex' | 'lualatex' | 'latex';
+    rootDocPath?: string;
+  }): Promise<{ projectId: string; compiler?: string; rootDocPath?: string }> {
+    const project = await this.resolveProject(input.project);
+    const settings: { compiler?: string; rootDocId?: string } = {};
+
+    if (input.compiler) settings.compiler = input.compiler;
+    if (input.rootDocPath) {
+      const payload = await this.realtimeClient.joinProject(project.id);
+      const tree = flattenProjectTree(payload.rootFolder);
+      const entity = resolveEntityPath(tree.entities, input.rootDocPath);
+      if (entity.type !== 'doc') {
+        throw new OverleafMcpError(
+          `rootDocPath "${entity.path}" is not a text document.`,
+          'INVALID_ROOT_DOC'
+        );
+      }
+      settings.rootDocId = entity.id;
+    }
+
+    if (!settings.compiler && !settings.rootDocId) {
+      throw new OverleafMcpError(
+        'Specify compiler or rootDocPath.',
+        'INVALID_SETTINGS'
+      );
+    }
+
+    await this.httpClient.setProjectSettings(project.id, settings);
+    return {
+      projectId: project.id,
+      compiler: settings.compiler,
+      rootDocPath: input.rootDocPath,
+    };
+  }
+
+  private async resolveEntityId(
+    projectRef: string | undefined,
+    entityId: string,
+    entityType: 'doc' | 'file' | 'folder'
+  ): Promise<{ project: ProjectSummary; id: string }> {
+    const { project, tree } = await this.getProjectTree(projectRef);
+    if (entityType === 'folder') {
+      if ([...tree.foldersByPath.values()].includes(entityId)) {
+        return { project, id: entityId };
+      }
+    } else {
+      if (tree.entities.some((entity) => entity.id === entityId && entity.type === entityType)) {
+        return { project, id: entityId };
+      }
+    }
+    throw new OverleafMcpError(
+      `${entityType} entity ID "${entityId}" was not found in project.`,
+      'ENTITY_NOT_FOUND'
+    );
+  }
+
+  async renameEntity(input: {
+    project?: string;
+    entityId: string;
+    entityType: 'doc' | 'file' | 'folder';
+    name: string;
+  }): Promise<{ entityId: string; entityType: 'doc' | 'file' | 'folder'; name: string }> {
+    const name = input.name.trim();
+    if (!name) {
+      throw new OverleafMcpError('Entity name cannot be empty.', 'INVALID_NAME');
+    }
+    const { project } = await this.resolveEntityId(input.project, input.entityId, input.entityType);
+    await this.httpClient.renameEntity(project.id, input.entityType, input.entityId, name);
+    return { entityId: input.entityId, entityType: input.entityType, name };
+  }
+
+  async deleteEntity(input: {
+    project?: string;
+    entityId: string;
+    entityType: 'doc' | 'file' | 'folder';
+    confirm: boolean;
+  }): Promise<{ entityId: string; entityType: 'doc' | 'file' | 'folder'; deleted: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to delete this entity.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const { project } = await this.resolveEntityId(input.project, input.entityId, input.entityType);
+    await this.httpClient.deleteEntity(project.id, input.entityType, input.entityId);
+    return { entityId: input.entityId, entityType: input.entityType, deleted: true };
+  }
+
+  async renameProject(input: {
+    projectId: string;
+    name: string;
+  }): Promise<{ projectId: string; name: string }> {
+    const project = await this.resolveExactProjectId(input.projectId);
+    const name = input.name.trim();
+    if (!name) {
+      throw new OverleafMcpError('Project name cannot be empty.', 'INVALID_NAME');
+    }
+    await this.httpClient.renameProject(project.id, name);
+    return { projectId: project.id, name };
+  }
+
+  async trashProject(input: {
+    projectId: string;
+    confirm: boolean;
+  }): Promise<{ projectId: string; trashed: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to move this project to trash.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const project = await this.resolveExactProjectId(input.projectId);
+    await this.httpClient.trashProject(project.id);
+    return { projectId: project.id, trashed: true };
+  }
+
+  async deleteProject(input: {
+    projectId: string;
+    confirm: boolean;
+  }): Promise<{ projectId: string; deleted: true }> {
+    if (input.confirm !== true) {
+      throw new OverleafMcpError(
+        'Set confirm: true to permanently delete this project.',
+        'CONFIRMATION_REQUIRED'
+      );
+    }
+    const project = await this.resolveExactProjectId(input.projectId);
+    await this.httpClient.deleteProject(project.id);
+    return { projectId: project.id, deleted: true };
+  }
+
   async listFiles(input: { project?: string; extension?: string } = {}): Promise<{
     projectId: string;
     projectName: string;
@@ -466,9 +704,10 @@ export class OverleafService {
     projectName: string;
     totalFiles: number;
     mainFile?: string;
+    compiler?: string;
     sections: LatexSection[];
   }> {
-    const { project, rootDocId, tree } = await this.getProjectTree(input.project);
+    const { project, rootDocId, compiler, tree } = await this.getProjectTree(input.project);
     const mainEntity =
       (rootDocId ? tree.entities.find((e) => e.id === rootDocId && e.type === 'doc') : undefined) ??
       tree.entities.find((e) => e.type === 'doc' && e.path === 'main.tex') ??
@@ -486,6 +725,7 @@ export class OverleafService {
       projectName: project.name,
       totalFiles: tree.entities.length,
       mainFile: mainEntity?.path,
+      compiler,
       sections,
     };
   }
@@ -670,7 +910,7 @@ export class OverleafService {
   async compileProject(input: {
     project?: string;
     rootDocPath?: string;
-  } = {}): Promise<{ status: string; errors: string[]; logExcerpt: string }> {
+  } = {}): Promise<{ status: string; errors: string[]; warnings: string[]; logExcerpt: string }> {
     const project = await this.resolveProject(input.project);
     let rootDocId: string | undefined;
     let rootResourcePath: string | undefined;
@@ -694,10 +934,69 @@ export class OverleafService {
       rootResourcePath,
     });
     const { errors, logExcerpt } = extractLatexErrors(compiled.logText);
+    const warnings = extractLatexWarnings(compiled.logText);
     return {
       status: compiled.status,
       errors,
+      warnings,
       logExcerpt,
+    };
+  }
+
+  async downloadPdf(input: {
+    project?: string;
+    rootDocPath?: string;
+    localPath: string;
+    overwrite?: boolean;
+  }): Promise<{ localPath: string; size: number; pages?: number; status: string }> {
+    const destination = await preparePdfDestination(
+      input.localPath,
+      this.importDir,
+      this.passwordFile,
+      input.overwrite === true
+    );
+
+    const project = await this.resolveProject(input.project);
+    let rootDocId: string | undefined;
+    let rootResourcePath: string | undefined;
+
+    if (input.rootDocPath) {
+      const payload = await this.realtimeClient.joinProject(project.id);
+      const tree = flattenProjectTree(payload.rootFolder);
+      const entity = resolveEntityPath(tree.entities, input.rootDocPath);
+      if (entity.type !== 'doc') {
+        throw new OverleafMcpError(
+          `rootDocPath "${entity.path}" is not a text document.`,
+          'INVALID_ROOT_DOC'
+        );
+      }
+      rootDocId = entity.id;
+      rootResourcePath = entity.path;
+    }
+
+    const compiled = await this.httpClient.compileProject(project.id, {
+      rootDocId,
+      rootResourcePath,
+    });
+    const pdf = compiled.outputFiles.find(
+      (file) => file.type === 'pdf' || file.path.toLowerCase().endsWith('.pdf')
+    );
+    if (!pdf?.url) {
+      throw new OverleafMcpError(
+        `Overleaf compile did not produce a downloadable PDF (status: ${compiled.status}).`,
+        'PDF_NOT_FOUND'
+      );
+    }
+
+    const bytes = await this.httpClient.downloadCompileOutput(pdf.url);
+    await mkdir(dirname(destination.resolvedPath), { recursive: true });
+    await writeLocalFile(destination.resolvedPath, bytes);
+
+    return {
+      localPath: destination.resolvedPath,
+      size: bytes.byteLength,
+      pages: countPdfPages(bytes),
+      status: compiled.status,
     };
   }
 }

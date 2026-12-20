@@ -19,6 +19,7 @@ function makeMockService(): OverleafService {
       projectName: 'Paper One',
       totalFiles: 1,
       mainFile: 'main.tex',
+      compiler: 'xelatex',
       sections: [{ type: 'section', title: 'Intro', index: 0 }],
     })),
     readFile: vi.fn(async () => ({
@@ -47,13 +48,30 @@ function makeMockService(): OverleafService {
     compileProject: vi.fn(async () => ({
       status: 'success',
       errors: [],
+      warnings: [],
       logExcerpt: 'Output written on output.pdf',
     })),
+    downloadPdf: vi.fn(async () => ({
+      localPath: '/tmp/report.pdf',
+      size: 1234,
+      pages: 2,
+      status: 'success',
+    })),
+    setProjectSettings: vi.fn(async () => ({
+      projectId: 'p1',
+      compiler: 'lualatex',
+      rootDocPath: 'main.tex',
+    })),
+    renameEntity: vi.fn(async () => ({ entityId: 'd1', entityType: 'doc', name: 'renamed.tex' })),
+    deleteEntity: vi.fn(async () => ({ entityId: 'd1', entityType: 'doc', deleted: true })),
+    renameProject: vi.fn(async () => ({ projectId: 'p1', name: 'Renamed' })),
+    trashProject: vi.fn(async () => ({ projectId: 'p1', trashed: true })),
+    deleteProject: vi.fn(async () => ({ projectId: 'p1', deleted: true })),
   } as unknown as OverleafService;
 }
 
 describe('MCP server', () => {
-  it('lists all 13 tools and delegates validated tool calls', async () => {
+  it('lists all 20 tools and delegates validated tool calls', async () => {
     const service = makeMockService();
     const server = createMcpServer(service, ['my-secret-pw']);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -77,6 +95,13 @@ describe('MCP server', () => {
       'create_file',
       'upload_file',
       'compile_project',
+      'download_pdf',
+      'set_project_settings',
+      'rename_entity',
+      'delete_entity',
+      'rename_project',
+      'trash_project',
+      'delete_project',
     ]);
 
     const readRes = await client.callTool({
@@ -142,6 +167,51 @@ describe('MCP server', () => {
       project: undefined,
       rootDocPath: 'main.tex',
     });
+
+    const downloadRes = await client.callTool({
+      name: 'download_pdf',
+      arguments: { localPath: '/tmp/report.pdf', overwrite: false },
+    });
+    expect(downloadRes.isError).not.toBe(true);
+    expect(service.downloadPdf).toHaveBeenCalledWith({
+      localPath: '/tmp/report.pdf',
+      project: undefined,
+      rootDocPath: undefined,
+      overwrite: false,
+    });
+
+    const settingsRes = await client.callTool({
+      name: 'set_project_settings',
+      arguments: { compiler: 'lualatex', rootDocPath: 'main.tex' },
+    });
+    expect(settingsRes.isError).not.toBe(true);
+    expect(service.setProjectSettings).toHaveBeenCalledWith({
+      compiler: 'lualatex',
+      rootDocPath: 'main.tex',
+      project: undefined,
+    });
+
+    const renameEntityRes = await client.callTool({
+      name: 'rename_entity',
+      arguments: { project: 'p1', entityId: 'd1', entityType: 'doc', name: 'renamed.tex' },
+    });
+    expect(renameEntityRes.isError).not.toBe(true);
+    expect(service.renameEntity).toHaveBeenCalledWith({
+      project: 'p1',
+      entityId: 'd1',
+      entityType: 'doc',
+      name: 'renamed.tex',
+    });
+
+    for (const [name, arguments_] of [
+      ['delete_entity', { project: 'p1', entityId: 'd1', entityType: 'doc', confirm: true }],
+      ['rename_project', { projectId: 'p1', name: 'Renamed' }],
+      ['trash_project', { projectId: 'p1', confirm: true }],
+      ['delete_project', { projectId: 'p1', confirm: true }],
+    ] as const) {
+      const res = await client.callTool({ name, arguments: arguments_ });
+      expect(res.isError).not.toBe(true);
+    }
 
     await client.close();
     await server.close();
