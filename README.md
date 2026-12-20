@@ -81,7 +81,7 @@ Add to your OpenCode config (`~/.config/opencode/opencode.json` or project `open
 
 Both return `{"projectId":"..."}`. Pass that ID explicitly as `project` to follow-up tools such as `create_file`, `write_file`, and `compile_project`. Neither tool modifies the default project or compiles automatically.
 
-`OVERLEAF_IMPORT_DIR` is optional. When set, ZIP and file source paths must resolve inside that directory; relative paths are based there. When unset, use absolute paths. The MCP resolves symlinks before validation and only reads nonempty regular files up to 50 MiB. ZIP imports require `.zip`. In direct-path mode (no import directory), file uploads allow `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`, `.svg`, `.eps`, `.bib`, `.tex`, `.sty`, `.cls`, `.bst`, `.csv`, `.tsv`, `.txt`, or `.md`.
+`OVERLEAF_IMPORT_DIR` is optional. When set, ZIP and file source paths must resolve inside that directory; relative paths are based there. When unset, use absolute paths. The MCP resolves symlinks before validation and only reads nonempty regular files up to 50 MiB. ZIP imports require `.zip`. In direct-path mode (no import directory), file uploads allow `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`, `.svg`, `.eps`, `.ttf`, `.otf`, `.bib`, `.tex`, `.sty`, `.cls`, `.bst`, `.csv`, `.tsv`, `.txt`, or `.md`.
 
 Without `OVERLEAF_IMPORT_DIR`, direct paths under `/etc`, `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/overleaf-mcp`, any `.git` directory, and `OVERLEAF_PASSWORD_FILE` are blocked. Hidden filenames are blocked; benign hidden parent directories (such as `.gemini`) remain allowed. These guards apply to resolved paths, so symlinks cannot bypass them.
 

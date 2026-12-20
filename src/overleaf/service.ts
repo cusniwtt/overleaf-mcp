@@ -29,7 +29,7 @@ export interface OverleafServiceOptions {
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const UPLOAD_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.svg', '.eps',
-  '.bib', '.tex', '.sty', '.cls', '.bst', '.csv', '.tsv', '.txt', '.md',
+  '.ttf', '.otf', '.bib', '.tex', '.sty', '.cls', '.bst', '.csv', '.tsv', '.txt', '.md',
 ]);
 
 function requireInsideImportDir(
@@ -271,6 +271,8 @@ function contentTypeForPath(filePath: string): string {
     '.tif': 'image/tiff',
     '.tiff': 'image/tiff',
     '.webp': 'image/webp',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
   };
   return types[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }

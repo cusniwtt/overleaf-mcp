@@ -383,13 +383,34 @@ describe('OverleafService', () => {
         localPath: imagePath,
         filePath: 'images/figure.png',
       });
-
       expect(result.filePath).toBe('images/figure.png');
       expect(httpClient.uploadFile).toHaveBeenCalledOnce();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.each(['font.ttf', 'font.otf'])(
+    'accepts direct upload of %s',
+    async (filename) => {
+      const root = await mkdtemp(join(tmpdir(), 'overleaf-font-'));
+      const fontPath = join(root, filename);
+      await writeFile(fontPath, Buffer.from('font data'));
+
+      try {
+        const { httpClient, realtimeClient } = makeFixture();
+        const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+        const result = await svc.uploadFile({
+          localPath: fontPath,
+          filePath: `fonts/${filename}`,
+        });
+        expect(result.filePath).toBe(`fonts/${filename}`);
+        expect(httpClient.uploadFile).toHaveBeenCalledOnce();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('requires absolute upload and ZIP paths when OVERLEAF_IMPORT_DIR is unset', async () => {
     const { httpClient, realtimeClient } = makeFixture();
