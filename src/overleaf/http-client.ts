@@ -388,6 +388,20 @@ export class OverleafHttpClient {
     return (await res.json()) as { _id: string; name: string };
   }
 
+  async setProjectSettings(
+    projectId: string,
+    settings: { compiler?: string; rootDocId?: string }
+  ): Promise<void> {
+    await this.request(`/project/${encodeURIComponent(projectId)}/settings`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(settings),
+    });
+  }
+
   async compileProject(
     projectId: string,
     options?: { rootDocId?: string; rootResourcePath?: string }

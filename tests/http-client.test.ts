@@ -187,6 +187,14 @@ describe('OverleafHttpClient', () => {
         csrfSeen.push(h.get('x-csrf-token') ?? '');
         return new Response(JSON.stringify({ _id: 'd1', name: 'intro.tex' }), { status: 200 });
       }
+      if (url.endsWith('/project/p1/settings') && method === 'POST') {
+        csrfSeen.push(h.get('x-csrf-token') ?? '');
+        expect(JSON.parse(String(init?.body ?? '{}'))).toEqual({
+          compiler: 'xelatex',
+          rootDocId: 'd1',
+        });
+        return new Response(null, { status: 204 });
+      }
       if (url.endsWith('/project/p1/compile') && method === 'POST') {
         csrfSeen.push(h.get('x-csrf-token') ?? '');
         const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -218,10 +226,19 @@ describe('OverleafHttpClient', () => {
       rootDocId: doc._id,
       rootResourcePath: 'sections/intro.tex',
     });
+    await client.setProjectSettings('p1', {
+      compiler: 'xelatex',
+      rootDocId: doc._id,
+    });
 
     expect(folder).toEqual({ _id: 'f1', name: 'sections' });
     expect(doc).toEqual({ _id: 'd1', name: 'intro.tex' });
-    expect(csrfSeen).toEqual(['csrf-session', 'csrf-session', 'csrf-session']);
+    expect(csrfSeen).toEqual([
+      'csrf-session',
+      'csrf-session',
+      'csrf-session',
+      'csrf-session',
+    ]);
     expect(compiled.status).toBe('failure');
     expect(compiled.logText).toContain('! Undefined control sequence.');
   });

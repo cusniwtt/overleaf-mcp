@@ -19,6 +19,7 @@ function makeMockService(): OverleafService {
       projectName: 'Paper One',
       totalFiles: 1,
       mainFile: 'main.tex',
+      compiler: 'xelatex',
       sections: [{ type: 'section', title: 'Intro', index: 0 }],
     })),
     readFile: vi.fn(async () => ({
@@ -56,11 +57,16 @@ function makeMockService(): OverleafService {
       pages: 2,
       status: 'success',
     })),
+    setProjectSettings: vi.fn(async () => ({
+      projectId: 'p1',
+      compiler: 'lualatex',
+      rootDocPath: 'main.tex',
+    })),
   } as unknown as OverleafService;
 }
 
 describe('MCP server', () => {
-  it('lists all 14 tools and delegates validated tool calls', async () => {
+  it('lists all 15 tools and delegates validated tool calls', async () => {
     const service = makeMockService();
     const server = createMcpServer(service, ['my-secret-pw']);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -85,6 +91,7 @@ describe('MCP server', () => {
       'upload_file',
       'compile_project',
       'download_pdf',
+      'set_project_settings',
     ]);
 
     const readRes = await client.callTool({
@@ -161,6 +168,17 @@ describe('MCP server', () => {
       project: undefined,
       rootDocPath: undefined,
       overwrite: false,
+    });
+
+    const settingsRes = await client.callTool({
+      name: 'set_project_settings',
+      arguments: { compiler: 'lualatex', rootDocPath: 'main.tex' },
+    });
+    expect(settingsRes.isError).not.toBe(true);
+    expect(service.setProjectSettings).toHaveBeenCalledWith({
+      compiler: 'lualatex',
+      rootDocPath: 'main.tex',
+      project: undefined,
     });
 
     await client.close();

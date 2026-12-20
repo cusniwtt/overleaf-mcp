@@ -21,6 +21,7 @@ function makeFixture() {
     _id: 'p1',
     name: 'Paper One',
     rootDoc_id: 'd-main',
+    compiler: 'xelatex',
     rootFolder: [
       {
         _id: 'root-1',
@@ -61,6 +62,7 @@ function makeFixture() {
       createdDocs.push({ name, parent });
       return { _id: `doc-${name}`, name };
     }),
+    setProjectSettings: vi.fn(async () => {}),
     uploadFile: vi.fn(async (_pid: string, _folderId: string, name: string, _file: Blob) => ({
       _id: `file-${name}`,
     })),
@@ -162,6 +164,28 @@ describe('OverleafService', () => {
     });
     const byDefault = await svcWithDefault.listFiles();
     expect(byDefault.projectId).toBe('p1');
+  });
+
+  it('returns and updates project compiler and main document', async () => {
+    const { httpClient, realtimeClient } = makeFixture();
+    const svc = new OverleafService(httpClient, realtimeClient, { defaultProject: 'p1' });
+
+    const status = await svc.statusSummary();
+    expect(status.compiler).toBe('xelatex');
+
+    const result = await svc.setProjectSettings({
+      compiler: 'lualatex',
+      rootDocPath: 'sections/intro.tex',
+    });
+    expect(httpClient.setProjectSettings).toHaveBeenCalledWith('p1', {
+      compiler: 'lualatex',
+      rootDocId: 'd-intro',
+    });
+    expect(result).toEqual({
+      projectId: 'p1',
+      compiler: 'lualatex',
+      rootDocPath: 'sections/intro.tex',
+    });
   });
 
   it('rejects binary file entities on readFile', async () => {

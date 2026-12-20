@@ -417,13 +417,14 @@ export class OverleafService {
 
   private async getProjectTree(
     projectRef?: string
-  ): Promise<{ project: ProjectSummary; rootDocId?: string; tree: FlattenedTree }> {
+  ): Promise<{ project: ProjectSummary; rootDocId?: string; compiler?: string; tree: FlattenedTree }> {
     const project = await this.resolveProject(projectRef);
     const payload = await this.realtimeClient.joinProject(project.id);
     const tree = flattenProjectTree(payload.rootFolder);
     return {
       project,
       rootDocId: payload.rootDoc_id,
+      compiler: payload.compiler,
       tree,
     };
   }
@@ -528,6 +529,43 @@ export class OverleafService {
     });
   }
 
+  async setProjectSettings(input: {
+    project?: string;
+    compiler?: 'pdflatex' | 'xelatex' | 'lualatex' | 'latex';
+    rootDocPath?: string;
+  }): Promise<{ projectId: string; compiler?: string; rootDocPath?: string }> {
+    const project = await this.resolveProject(input.project);
+    const settings: { compiler?: string; rootDocId?: string } = {};
+
+    if (input.compiler) settings.compiler = input.compiler;
+    if (input.rootDocPath) {
+      const payload = await this.realtimeClient.joinProject(project.id);
+      const tree = flattenProjectTree(payload.rootFolder);
+      const entity = resolveEntityPath(tree.entities, input.rootDocPath);
+      if (entity.type !== 'doc') {
+        throw new OverleafMcpError(
+          `rootDocPath "${entity.path}" is not a text document.`,
+          'INVALID_ROOT_DOC'
+        );
+      }
+      settings.rootDocId = entity.id;
+    }
+
+    if (!settings.compiler && !settings.rootDocId) {
+      throw new OverleafMcpError(
+        'Specify compiler or rootDocPath.',
+        'INVALID_SETTINGS'
+      );
+    }
+
+    await this.httpClient.setProjectSettings(project.id, settings);
+    return {
+      projectId: project.id,
+      compiler: settings.compiler,
+      rootDocPath: input.rootDocPath,
+    };
+  }
+
   async listFiles(input: { project?: string; extension?: string } = {}): Promise<{
     projectId: string;
     projectName: string;
@@ -556,9 +594,10 @@ export class OverleafService {
     projectName: string;
     totalFiles: number;
     mainFile?: string;
+    compiler?: string;
     sections: LatexSection[];
   }> {
-    const { project, rootDocId, tree } = await this.getProjectTree(input.project);
+    const { project, rootDocId, compiler, tree } = await this.getProjectTree(input.project);
     const mainEntity =
       (rootDocId ? tree.entities.find((e) => e.id === rootDocId && e.type === 'doc') : undefined) ??
       tree.entities.find((e) => e.type === 'doc' && e.path === 'main.tex') ??
@@ -576,6 +615,7 @@ export class OverleafService {
       projectName: project.name,
       totalFiles: tree.entities.length,
       mainFile: mainEntity?.path,
+      compiler,
       sections,
     };
   }

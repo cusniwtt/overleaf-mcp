@@ -9,6 +9,7 @@ A local stdio Model Context Protocol (MCP) server for **self-hosted Overleaf Com
 - **Reading & LaTeX structure:** `read_file`, `get_sections`, `get_section_content` (brace-balanced heading parser, UTF-8/Thai safe)
 - **Live OT editing & file management:** `write_file`, `write_section` (with stale-read conflict protection), `create_file`, `upload_file`
 - **Remote compile and PDF download:** `compile_project` (status, concise LaTeX errors/warnings, and log excerpt), `download_pdf`
+- **Compiler and main document:** `set_project_settings`, plus compiler in `status_summary`
 
 ## Build
 
@@ -87,6 +88,8 @@ Without `OVERLEAF_IMPORT_DIR`, direct paths under `/etc`, `/proc`, `/sys`, `/dev
 Use `upload_file` to add an individual local file to an existing project. Set `localPath` to a permitted source file and `filePath` to its project-relative destination (for example, `images/figure.png`); missing project folders are created. Existing project paths are not overwritten.
 
 Use `download_pdf` to compile a project and save the generated PDF. `localPath` must be absolute and end in `.pdf`; existing files are preserved unless `overwrite: true` is set. The destination follows the same import-directory jail or sensitive-path guards used for direct uploads.
+
+Use `set_project_settings` to persist a project compiler (`pdflatex`, `xelatex`, `lualatex`, or `latex`) and/or main `.tex` document. `status_summary` also reports the compiler when Overleaf exposes it in the project payload.
 
 ## Section Editing & Safety Notes
 

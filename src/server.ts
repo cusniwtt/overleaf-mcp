@@ -86,6 +86,12 @@ const downloadPdfSchema = z.object({
   overwrite: z.boolean().optional(),
 });
 
+const setProjectSettingsSchema = z.object({
+  project: projectArg,
+  compiler: z.enum(['pdflatex', 'xelatex', 'lualatex', 'latex']).optional(),
+  rootDocPath: z.string().min(1).optional(),
+});
+
 const TOOL_DEFINITIONS = [
   {
     name: 'list_projects',
@@ -142,7 +148,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'status_summary',
-    description: 'Get a project overview including file count, root/main LaTeX file, and section outline.',
+    description: 'Get a project overview including file count, root/main LaTeX file, compiler, and section outline.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -377,6 +383,29 @@ const TOOL_DEFINITIONS = [
       required: ['localPath'],
     },
   },
+  {
+    name: 'set_project_settings',
+    description:
+      'Set the persistent LaTeX compiler and/or main document for an Overleaf project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: 'Project ID or exact name (optional if OVERLEAF_DEFAULT_PROJECT is set).',
+        },
+        compiler: {
+          type: 'string',
+          enum: ['pdflatex', 'xelatex', 'lualatex', 'latex'],
+          description: 'Persistent Overleaf compiler.',
+        },
+        rootDocPath: {
+          type: 'string',
+          description: 'Project-relative main .tex document path.',
+        },
+      },
+    },
+  },
 ];
 
 function jsonTextResult(payload: unknown) {
@@ -462,6 +491,9 @@ export function createMcpServer(
 
         case 'download_pdf':
           return jsonTextResult(await service.downloadPdf(downloadPdfSchema.parse(args)));
+
+        case 'set_project_settings':
+          return jsonTextResult(await service.setProjectSettings(setProjectSettingsSchema.parse(args)));
 
         default:
           throw new Error(`Unknown tool: ${name}`);
